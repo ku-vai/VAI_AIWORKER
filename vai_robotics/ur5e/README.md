@@ -79,15 +79,19 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --command-mo
 
 | 조절할 축 | Stiffness 기본값 | Damping 기본값 |
 | --- | --- | --- |
-| TCP 이동 X, Y, Z | 각 3000 N/m | 각 400 N·s/m |
-| TCP 회전 Rx, Ry, Rz | 각 100 N·m/rad | 각 22 N·m·s/rad |
+| TCP 이동 X, Y, Z | 각 300 N/m | 각 30 N·s/m |
+| TCP 회전 Rx, Ry, Rz | 각 8 N·m/rad | 각 1.5 N·m·s/rad |
 | 관절 J1–J6 순서 | 40, 45, 35, 12, 10, 8 N·m/rad | 10, 10, 8, 2.5, 2, 1.6 N·m·s/rad |
 
-패널에서 TCP의 축별 Stiffness와 Damping은 0부터 위 표의 기본값까지 설정할 수 있다. 기본값에서 X축 오차가 +5 mm이면 정지 상태의 요청 힘은 +15 N이다. 같은 오차에서 TCP가 +X로 20 mm/s 이동 중이면 Damping 항이 8 N을 빼서 +7 N을 요청한다. TCP force 벡터의 상한은 15 N, torque 벡터의 상한은 2 N·m다. [기본값과 입력 범위](impedance_gains.py)
+기본값에서 X축 오차가 +5 mm이면 정지 상태의 요청 힘은 +1.5 N이다. 같은 오차에서 TCP가 +X로 20 mm/s 이동 중이면 Damping 항이 0.6 N을 빼서 +0.9 N을 요청한다. 패널의 편집 상한은 이동축당 3000 N/m와 400 N·s/m, 회전축당 100 N·m/rad와 22 N·m·s/rad다. TCP force 벡터의 상한은 15 N, torque 벡터의 상한은 2 N·m다. [기본값과 입력 범위](impedance_gains.py)
 
 **SIM RUN**에서는 MuJoCo가 힘을 적용한 뒤의 움직임을 볼 수 있다. **DRY RUN**에서 Impedance Control을 선택하면 별도의 MuJoCo 상태에서 같은 Stiffness와 Damping으로 가상 팔을 움직인다. TCP 미리보기에는 실기와 같은 축별 Speed Limit이 적용된다. 패널의 Target은 입력으로 생성한 목표이고, 화면의 가상 팔은 그 목표를 따라가는 예측 자세다. 로봇에 연결한 DRY RUN에서 Measured는 RTDE 실측값을 표시한다. 장착된 tool의 payload, 접촉 상태, UR 내부 force controller에 따라 미리보기와 실측 속도에 차이가 날 수 있다. Clutch를 놓으면 즉시 기준 자세로 돌아간다.
 
-**REAL RUN**의 Cartesian Impedance에서는 TCP의 `Target`이 `Measured`보다 최대 25 mm 앞설 수 있다. `forceMode`에 지정한 각 축의 속도 상한은 이동 60 mm/s, 회전 0.25 rad/s다. SpaceMouse를 한 축으로 끝까지 밀면 Input Scale 100%에서 이동 입력은 80 mm/s에 해당한다. 패널의 `Target`과 `Measured`를 비교하면 입력으로 만든 목표와 로봇이 실제로 따라온 거리를 확인할 수 있다. [TCP target 계산](controllers.py) · [실기 forceMode 설정](real.py)
+**TCP Absolute + Impedance**는 Clutch를 누른 시점의 실측 TCP 자세를 평형점으로 저장한다. Clutch를 유지하는 동안 외력이 팔을 밀어도 평형점은 유지되며, **Apply Target**으로 새 목표를 지정할 수 있다.
+
+**TCP Delta + Impedance**에서는 SpaceMouse를 움직이는 동안 평형점이 이동하고, 스틱을 중앙에 놓으면 마지막 평형점을 유지한다. 장애물에 팔이 막힌 동안에도 입력을 계속 주면 평형점은 계속 이동한다. Clutch를 놓으면 추종이 끝난다. Input Scale 100%에서 한 축으로 끝까지 민 SpaceMouse 입력은 80 mm/s에 해당한다.
+
+두 모드 모두 패널의 `Target`은 현재 평형점이고 `Measured`는 실측 자세다. 실기의 `forceMode` 속도 상한은 축당 이동 60 mm/s, 회전 0.25 rad/s다. [TCP 목표 계산](controllers.py) · [실기 forceMode 설정](real.py)
 
 ### 실물 UR5e 연결
 

@@ -4,7 +4,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .controllers import MAX_JOINT_LEAD, MAX_POSITION_LEAD, MAX_ROTATION_LEAD, MAX_TICK_INTERVAL, bounded_vector
+from .controllers import MAX_JOINT_LEAD, MAX_TICK_INTERVAL
 from .impedance import TCP_SPEED_LIMITS, cartesian_wrench, joint_torque
 
 
@@ -22,41 +22,39 @@ class ImpedancePreview:
 
     def reset(self):
         self.elapsed = 0.0
-        self.last_target = None
+        self.last_joint_target = None
         self.equilibrium = None
-        self.reference = None
+        self.joint_reference = None
 
     def tcp_pose(self, flange_to_tcp):
         offset, tool_rotation = flange_to_tcp
         flange_rotation = Rotation.from_matrix(self.site.xmat.reshape(3, 3))
         return self.site.xpos + flange_rotation.apply(offset), flange_rotation * tool_rotation
 
-    def _tcp_equilibrium(self, target, measured, base):
-        xyz, rotation = target
-        if base is not None:
-            last_xyz, last_rotation = self.last_target
-            xyz = base[0] + (xyz - last_xyz)
-            rotation = (rotation * last_rotation.inv()) * base[1]
-        measured_xyz, measured_rotation = measured
-        lead = bounded_vector(xyz - measured_xyz, MAX_POSITION_LEAD)
-        angle = bounded_vector((rotation * measured_rotation.inv()).as_rotvec(), MAX_ROTATION_LEAD)
-        limited = measured_xyz + lead, Rotation.from_rotvec(angle) * measured_rotation
-        return (xyz, rotation), limited
-
-    def _joint_equilibrium(self, target, base):
+    def _set_joint_equilibrium(self, joint_target, incremental):
+        target = np.array(joint_target, dtype=float, copy=True)
+        if target.shape != (6,) or not np.isfinite(target).all():
+            raise ValueError("Expected six finite preview joint angles.")
+        base = self.equilibrium if incremental else self.joint_reference
         q = target
         if base is not None:
-            q = base + (q - self.last_target)
-        limited = np.clip(q, self.data.qpos - MAX_JOINT_LEAD, self.data.qpos + MAX_JOINT_LEAD)
-        return q, limited
+            q = base + (target - self.last_joint_target)
+        self.equilibrium = np.clip(q, self.data.qpos - MAX_JOINT_LEAD, self.data.qpos + MAX_JOINT_LEAD)
+        self.joint_reference = self.equilibrium if incremental else q
+        self.last_joint_target = target
 
-    def _tcp_torque(self, flange_to_tcp):
-        xyz, rotation = self.tcp_pose(flange_to_tcp)
+    def _tcp_jacobian(self, xyz):
         jac = self.tool_jacobian
         # Use the measured tool offset for both TCP twist and the wrench moment arm.
         mujoco.mj_jac(self.model, self.data, jac[:3], jac[3:], xyz, self.tool_body)
+        return jac
+
+    def _tcp_torque(self, flange_to_tcp):
+        xyz, rotation = self.tcp_pose(flange_to_tcp)
+        jac = self._tcp_jacobian(xyz)
+        twist = jac @ self.data.qvel
         wrench = cartesian_wrench(
-            *self.equilibrium, xyz, rotation, jac @ self.data.qvel, **self.gains.coefficients("eef"),
+            *self.equilibrium, xyz, rotation, twist, **self.gains.coefficients("eef"),
         )
         return jac.T @ wrench
 
@@ -87,24 +85,16 @@ class ImpedancePreview:
             data.qvel[:] /= speed_ratio
 
     def advance(self, target, joint_target, flange_to_tcp, duration, incremental):
-        # Only a numerical goal can retain motion beyond the current lead. A
-        # new jog starts at the limited equilibrium, even after a numerical goal.
-        base = self.equilibrium if incremental else self.reference
+        duration = np.clip(duration, 0.0, MAX_TICK_INTERVAL)
         joint = joint_target is not None
         if joint:
-            target = np.array(joint_target, dtype=float, copy=True)
-            if target.shape != (6,) or not np.isfinite(target).all():
-                raise ValueError("Expected six finite preview joint angles.")
-            desired, self.equilibrium = self._joint_equilibrium(target, base)
+            self._set_joint_equilibrium(joint_target, incremental)
         else:
-            target = np.array(target[0], dtype=float, copy=True), target[1]
-            desired, self.equilibrium = self._tcp_equilibrium(target, self.tcp_pose(flange_to_tcp), base)
-        self.reference = self.equilibrium if incremental else desired
-        self.last_target = target
+            self.equilibrium = np.array(target[0], dtype=float, copy=True), target[1]
 
         # Accumulate fractional substeps between display frames. A long viewer
         # stall must not replay its whole backlog as a single jump.
-        self.elapsed += np.clip(duration, 0.0, MAX_TICK_INTERVAL)
+        self.elapsed += duration
         nstep = round((self.elapsed - self.data.time) / self.model.opt.timestep)
         actuator_groups = self.model.opt.disableactuator
         try:

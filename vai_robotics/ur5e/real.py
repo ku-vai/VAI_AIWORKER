@@ -310,16 +310,17 @@ class RealUR5e:
                 raise RobotControlStopped(f"{message} {error}") from error
             raise TargetValidationExpired(f"{message} Release the clutch to re-arm.")
 
-    def _checked_tcp(self, xyz, rotation):
+    def _checked_tcp(self, xyz, rotation, *, check_servo_lead):
         measured_xyz, measured_rotation = self.pose()
         xyz = np.asarray(xyz, dtype=float)
         rotvec = rotation.as_rotvec()
         if (xyz.shape != (3,) or rotvec.shape != (3,) or
                 not np.all(np.isfinite(xyz)) or not np.all(np.isfinite(rotvec))):
             raise ValueError("A TCP target needs three finite position and rotation coordinates.")
-        self._check_lead(np.linalg.norm(xyz - measured_xyz) > self.MAX_POSITION_LEAD or
-                         (rotation * measured_rotation.inv()).magnitude() > self.MAX_ANGLE_LEAD,
-                         "TCP target exceeds the allowed lead from the measured pose.")
+        if check_servo_lead:
+            self._check_lead(np.linalg.norm(xyz - measured_xyz) > self.MAX_POSITION_LEAD or
+                             (rotation * measured_rotation.inv()).magnitude() > self.MAX_ANGLE_LEAD,
+                             "TCP target exceeds the allowed lead from the measured pose.")
         target = np.concatenate((xyz, rotvec)).tolist()
         if self.motion_enabled:
             self._check_target(self._control.isPoseWithinSafetyLimits, target,
@@ -329,7 +330,7 @@ class RealUR5e:
     def command(self, xyz, rotation):
         """Apply a small absolute TCP target. Dry-run validates it using measured feedback."""
         self._stop_other_mode("servo")
-        target, _, _ = self._checked_tcp(xyz, rotation)
+        target, _, _ = self._checked_tcp(xyz, rotation, check_servo_lead=True)
         if self.motion_enabled:
             self._active_mode = "servo"  # A failed acknowledgement may follow a transmitted command.
             self._require_command(self._control.servoL, target, 0.10, 0.25, self.period, 0.10, 300,
@@ -368,7 +369,7 @@ class RealUR5e:
     def command_cartesian_impedance(self, xyz, rotation):
         """Drive a bounded base-frame spring and damper at the measured TCP."""
         self._stop_other_mode("force")
-        _, measured_xyz, measured_rotation = self._checked_tcp(xyz, rotation)
+        _, measured_xyz, measured_rotation = self._checked_tcp(xyz, rotation, check_servo_lead=False)
         if self.motion_enabled:
             twist = self._read_tcp_speed()
             if twist is None:

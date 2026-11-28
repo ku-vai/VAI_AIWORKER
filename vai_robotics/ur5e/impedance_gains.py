@@ -6,9 +6,8 @@ from numbers import Real
 
 # Cartesian entries use base-frame X/Y/Z translation then X/Y/Z rotation.
 # Joint entries follow shoulder pan through wrist 3.
-# Match the Cartesian spring and damper in serl_vai's UrImpController_Thread.
-TCP_STIFFNESS = (3000., 3000., 3000., 100., 100., 100.)  # N/m, Nm/rad
-TCP_DAMPING = (400., 400., 400., 22., 22., 22.)          # N s/m, Nm s/rad
+TCP_STIFFNESS = (300., 300., 300., 8., 8., 8.)     # N/m, Nm/rad
+TCP_DAMPING = (30., 30., 30., 1.5, 1.5, 1.5)      # N s/m, Nm s/rad
 JOINT_STIFFNESS = (40., 45., 35., 12., 10., 8.)    # Nm/rad
 JOINT_DAMPING = (10., 10., 8., 2.5, 2., 1.6)       # Nm s/rad
 

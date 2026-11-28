@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from vai_robotics.ur5e.controllers import TeleopController
+from vai_robotics.ur5e.teleop_types import InputSample
 from vai_robotics.ur5e.real import RealUR5e, RobotControlStopped, TargetValidationExpired
 
 
@@ -68,6 +70,34 @@ class RealUR5eTests(unittest.TestCase):
             robot.command_joints(target)
             self.control.servoJ.assert_called_once_with(target.tolist(), 0.10, 0.25, 0.02, 0.10, 300)
         self.control.servoStop.assert_called_once()
+
+    def test_cartesian_impedance_restores_clutch_pose_after_large_external_displacement(self):
+        origin = [0.3, 0.1, 0.4, 0, 0, 0]
+        self.receiver.getActualTCPSpeed.return_value = [0.] * 6
+        released = InputSample.stationary()
+        held = InputSample.stationary(enabled=True)
+        with RealUR5e("test", enable_motion=True) as robot:
+            gains = robot.get_impedance_gains("eef")
+            gains["stiffness"][0] = 300.
+            gains["stiffness"][5] = 8.
+            robot.set_impedance_gains("eef", gains)
+            for mode in ("eef-absolute", "eef-delta"):
+                with self.subTest(mode=mode):
+                    self.receiver.getActualTCPPose.return_value = origin
+                    arm = TeleopController(robot, command_mode=mode, control_law="impedance")
+                    arm.update(released, 0.)
+                    arm.update(held, .02)
+                    # No Apply Target or SpaceMouse motion. Only RTDE feedback changes.
+                    for tick, (dx, rz) in enumerate(((.040, .20), (.015, .05), (0., 0.)), start=2):
+                        pose = [origin[0] + dx, .1, .4, 0, 0, rz]
+                        self.receiver.getActualTCPPose.return_value = pose
+                        arm.update(held, tick * .02)
+                        self.control.isPoseWithinSafetyLimits.assert_called_with(origin)
+                        wrench = self.control.forceMode.call_args.args[2]
+                        np.testing.assert_allclose(wrench, [-300 * dx, 0, 0, 0, 0, -8 * rz], atol=1e-10)
+                    arm.update(released, .10)
+                    self.assertFalse(arm.active)
+                    self.assertIsNone(arm.goal)
 
     def test_cartesian_impedance_wrench_and_mode_handoff(self):
         from vai_robotics.ur5e.impedance import cartesian_wrench

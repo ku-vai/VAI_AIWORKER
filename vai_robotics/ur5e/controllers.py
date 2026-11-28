@@ -206,7 +206,10 @@ class TeleopController:
             if self.joint_space:
                 self.joint_target = self.measured_joints.copy()
             else:
-                self.target = self.measured
+                xyz, rotation = self.measured
+                self.target = xyz.copy(), rotation
+                if self.absolute and self.control_law == "impedance":
+                    self.goal = self.target
 
         if values is not None:
             values = np.array(values, dtype=float, copy=True)
@@ -260,7 +263,7 @@ class TeleopController:
         xyz = xyz + bounded_vector(delta[:3], MAX_LINEAR_SPEED * dt)
         rotation_step = bounded_vector(delta[3:], MAX_ANGULAR_SPEED * dt)
         rotation = Rotation.from_rotvec(rotation_step) * rotation
-        if not self.dry_run:
+        if not self.dry_run and self.control_law == "position":
             measured_xyz, measured_rot = self.measured
             xyz = measured_xyz + bounded_vector(xyz - measured_xyz, MAX_POSITION_LEAD)
             lead = bounded_vector((rotation * measured_rot.inv()).as_rotvec(), MAX_ROTATION_LEAD)

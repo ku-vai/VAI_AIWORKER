@@ -14,8 +14,8 @@ class ImpedanceTest(unittest.TestCase):
     def test_gain_profiles_are_bounded_per_axis_and_atomic(self):
         backend = SimBackend(headless=True)
         self.assertEqual(backend.get_impedance_gains("eef"), {
-            "stiffness": [3000.] * 3 + [100.] * 3,
-            "damping": [400.] * 3 + [22.] * 3,
+            "stiffness": [300.] * 3 + [8.] * 3,
+            "damping": [30.] * 3 + [1.5] * 3,
         })
         for space in ("eef", "joint"):
             maxima = max_impedance_gains(space)
@@ -92,7 +92,7 @@ class ImpedanceTest(unittest.TestCase):
         measured = Rotation.from_euler("y", 90, degrees=True)
         target = Rotation.from_rotvec([0.016, 0, 0]) * measured
         wrench = cartesian_wrench([0, .004, 0], target, np.zeros(3), measured, [0, .01, 0, .05, 0, 0])
-        np.testing.assert_allclose(wrench, [0, 8., 0, .5, 0, 0], atol=1e-12)
+        np.testing.assert_allclose(wrench, [0, .9, 0, .053, 0, 0], atol=1e-12)
 
     def test_saturation_and_invalid_inputs(self):
         r = Rotation.identity()

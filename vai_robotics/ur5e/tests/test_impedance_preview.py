@@ -70,49 +70,39 @@ class ImpedancePreviewTest(unittest.TestCase):
         self.assertEqual(sim.data.time, 0.0)
         self.assertEqual(sim.model.opt.disableactuator, initial_groups)
 
-    def test_spacemouse_reversal_drops_excess_target_lead(self):
+    def test_tcp_preview_keeps_commanded_equilibrium_as_arm_lags_and_input_reverses(self):
         origin, orientation = self.backend.pose()
-        target = origin.copy()
-        self.preview(target=(target.copy(), orientation), preview_delta=True)
-        # Full deflection advances the raw target by 80 mm/s, faster than the
-        # force-mode limit of 60 mm/s. Only the allowed lead should accumulate.
-        for _ in range(200):
-            target[0] += .08 * self.backend.period
-            self.preview(target=(target.copy(), orientation), preview_delta=True)
-        positions = []
-        for _ in range(24):
-            target[0] -= .08 * self.backend.period
-            self.preview(target=(target.copy(), orientation), preview_delta=True)
-            positions.append(self.backend.preview_pose()[0][0])
-        self.assertGreater(target[0], positions[-1])
-        self.assertLess(positions[-1], positions[-2])
+        self.preview(target=(origin, orientation), preview_delta=True)
+        for offset, angle in ((.060, .25), (.055, .20)):
+            target = origin + [offset, 0, 0], Rotation.from_rotvec([0, 0, angle]) * orientation
+            self.preview(target=target, preview_delta=True)
+            xyz, rotation = self.backend._impedance_preview.equilibrium
+            np.testing.assert_allclose(xyz, target[0])
+            self.assertLess((rotation * target[1].inv()).magnitude(), 1e-10)
+        for _ in range(250):
+            self.preview(target=target)
+        xyz, rotation = self.backend.preview_pose()
+        np.testing.assert_allclose(xyz, target[0], atol=.001)
+        self.assertLess((rotation * target[1].inv()).magnitude(), .003)
 
-    def test_numeric_delta_starts_at_limited_jog_target_and_reaches_new_goal(self):
-        xyz, rotation = self.backend.pose()
-        for space in ("eef", "joint"):
-            with self.subTest(space=space):
-                self.preview()
-                joint = space == "joint"
-                raw = self.backend.joints() if joint else xyz.copy()
-                if joint:
-                    gains = default_impedance_gains("joint")
-                    gains["stiffness"][0] = 10
-                    self.backend.set_impedance_gains("joint", gains)
-                command = {"joint_target": raw} if joint else {"target": (raw, rotation)}
-                for _ in range(150):
-                    raw[0] += (.5 if joint else .08) * self.backend.period
-                    self.preview(**command, preview_delta=True)
-                equilibrium = self.backend._impedance_preview.equilibrium
-                last_jog = equilibrium[0] if joint else equilibrium[0][0]
-                self.assertGreater(raw[0] - last_jog, .01)
-                delta = .01 if joint else .003
-                raw[0] += delta
-                for _ in range(250):
-                    self.preview(**command, preview_delta=False)
-                final = self.backend._shadow.qpos[0] if joint else self.backend.preview_pose()[0][0]
-                self.assertAlmostEqual(final, last_jog + delta, delta=.001)
+    def test_joint_numeric_delta_starts_at_limited_jog_target_and_reaches_new_goal(self):
+        target = self.backend.joints().copy()
+        gains = default_impedance_gains("joint")
+        gains["stiffness"][0] = 10
+        self.backend.set_impedance_gains("joint", gains)
+        for _ in range(150):
+            target[0] += .5 * self.backend.period
+            self.preview(joint_target=target, preview_delta=True)
+        last_jog = self.backend._impedance_preview.equilibrium[0]
+        self.assertGreater(target[0] - last_jog, .01)
+        target[0] += .01
+        for _ in range(250):
+            self.preview(joint_target=target)
+        self.assertAlmostEqual(self.backend._shadow.qpos[0], last_jog + .01, delta=.001)
 
     def test_offset_tcp_stays_within_force_mode_speed_limits_and_reanchors(self):
+        # Use the upper gain profile so the jog reaches both speed limits.
+        self.backend.set_impedance_gains("eef", max_impedance_gains("eef"))
         q = self.backend.joints()
         origin, orientation = self.backend.pose()
         tcp = origin + orientation.apply([.06, -.04, .14]), orientation * Rotation.from_euler("y", 25, degrees=True)
@@ -121,6 +111,7 @@ class ImpedancePreviewTest(unittest.TestCase):
         period = self.backend.period
         max_linear_step = np.array(RealUR5e.FORCE_SPEED_LIMITS[:3]) * period
         max_angular_step = np.array(RealUR5e.FORCE_SPEED_LIMITS[3:]) * period
+        peak_x_step = peak_ry_step = 0.0
         # Jog above both speed limits for 0.8 s, then hold the final equilibrium.
         # At an offset TCP the capped moment can lag while the arm translates.
         for frame in range(1, 201):
@@ -132,9 +123,13 @@ class ImpedancePreviewTest(unittest.TestCase):
             self.assertTrue(np.all(np.abs(next_position - position) <= max_linear_step + 2e-5))
             rotation_step = (next_rotation * rotation.inv()).as_rotvec()
             self.assertTrue(np.all(np.abs(rotation_step) <= max_angular_step + 1e-4))
+            peak_x_step = max(peak_x_step, next_position[0] - position[0])
+            peak_ry_step = max(peak_ry_step, rotation_step[1])
             position, rotation = next_position, next_rotation
             if frame == 40:
                 self.assertGreater(position[0] - tcp[0][0], .005)
+        self.assertGreater(peak_x_step, .99 * max_linear_step[0])
+        self.assertGreater(peak_ry_step, .99 * max_angular_step[1])
         np.testing.assert_allclose(position, target_xyz, atol=.0005)
         self.assertLess((rotation * target_rot.inv()).magnitude(), .002)
 

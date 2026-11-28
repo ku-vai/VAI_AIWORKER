@@ -40,6 +40,7 @@ class SimBackend:
         self._joint_rings = None
         self._drag = None
         self._drag_at = None
+        self._mouse_push = None
 
     def __enter__(self):
         self.sim = load_simulation()
@@ -233,6 +234,15 @@ class SimBackend:
             self._equilibrium, data.qpos, data.qvel, **self._gains.coefficients("joint"),
         )
 
+    def _enable_mouse_push(self, enabled):
+        if self._mouse_push is None:
+            if self.headless or not enabled or not self.is_running():
+                return
+            from ._mouse_push import ToolMousePush
+
+            self._mouse_push = ToolMousePush(self.sim.viewer)
+        self._mouse_push.set_enabled(enabled)
+
     def _advance_physics(self):
         sim = self.sim
         model, data = sim.model, sim.data
@@ -252,12 +262,13 @@ class SimBackend:
             # All six position actuators in ur5e.xml are in group zero. Only
             # the impedance torque law should supply feedback during these steps.
             model.opt.disableactuator |= 1
+            step2 = self._mouse_push.step if self._mouse_push and self._mouse_push.active else mujoco.mj_step2
             for _ in range(nstep):
                 mujoco.mj_step1(model, data)
                 torque = self._impedance_torque(data)
                 sim.compensate_gravity(["base"])
                 data.qfrc_applied[:] += external + torque
-                mujoco.mj_step2(model, data)
+                step2(model, data)
             sim.increase_wall_time()
         finally:
             data.qfrc_applied[:] = external
@@ -266,6 +277,7 @@ class SimBackend:
     def hold(self):
         """Latch measured joint positions on release; keep holding on subsequent ticks."""
         if self.active:
+            self._enable_mouse_push(False)
             self.sim.data.ctrl[:] = self.sim.data.qpos
             self._equilibrium = None
             self.active = False
@@ -348,6 +360,8 @@ class SimBackend:
             sim.viewer_text_overlay(mode, source, loc="top left")
             if not width_available:
                 sim.viewer_text_overlay("RG2", "Width unavailable", loc="top left")
+        elif self._mouse_push is not None and self._mouse_push.enabled:
+            sim.viewer_text_overlay("Tool push", "Ctrl + right-drag on RG2", loc="top left")
         if display_tcp is not None:
             xyz, rotation = display_tcp
             sim.plot_T(p=xyz, R=rotation.as_matrix(), axis_len=0.08, axis_width=0.004)
@@ -358,6 +372,7 @@ class SimBackend:
              preview_delta=False, comparing=False):
         """Advance live physics, mirror RTDE joints, or articulate the independent preview."""
         mirroring_robot = measured_q is not None
+        self._enable_mouse_push(not dry_run and not mirroring_robot and isinstance(self._equilibrium, tuple))
         self._update_gripper_width(gripper_width_mm, measured=mirroring_robot and not dry_run)
         if mirroring_robot:
             self._mirror_joints(measured_q)
@@ -367,7 +382,8 @@ class SimBackend:
         self._previewing = dry_run
         if dry_run:
             dt = self.period if preview_dt is None else preview_dt
-            self._update_shadow(target, joint_target, measured_tcp, reset_preview, preview_impedance, dt, preview_delta)
+            self._update_shadow(target, joint_target, measured_tcp, reset_preview, preview_impedance, dt,
+                                preview_delta)
         elif not comparing:
             self._preview_mode = None
 
@@ -387,6 +403,7 @@ class SimBackend:
 
     def close(self):
         self.set_joint_ring_epoch(0)
+        self._mouse_push = None
         self._joint_rings = self._drag = self._drag_at = None
         if self.sim is not None:
             if not self.headless:

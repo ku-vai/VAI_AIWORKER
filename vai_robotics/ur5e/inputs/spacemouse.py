@@ -9,6 +9,8 @@ import numpy as np
 
 from ..teleop_types import INPUT_TIMEOUT, InputSample
 
+HID_DRAIN_LIMIT = 64
+
 
 def _load_spacemouse():
     if sys.platform == "darwin":
@@ -50,6 +52,7 @@ class SpaceMouseInput:
         self._driver_error = ""
         self._connection_error = ""
         self.device = None
+        self.arm_input_reason = None
         self._clutch_pressed = None
         self._reset_gripper_buttons()
 
@@ -133,7 +136,10 @@ class SpaceMouseInput:
         # Axis-only HID reports retain the driver's synthetic initial button
         # zeros. Only a real button report can establish a released clutch.
         if self.button < len(buttons):
-            self._clutch_pressed = bool(buttons[self.button])
+            pressed = bool(buttons[self.button])
+            if self._clutch_pressed and not pressed:
+                self._release_edge_seen = True
+            self._clutch_pressed = pressed
             self._buttons_released = not self._clutch_pressed and not any(buttons[:2])
             if not self._clutch_pressed:
                 self.saw_release = True
@@ -147,11 +153,17 @@ class SpaceMouseInput:
         self.motion_time = state.t
 
     def read(self):
+        """Read one sample and record any release or invalidation in arm_input_reason."""
+        self.arm_input_reason = None
+        self._release_edge_seen = False
         if self._driver_error:
+            self.arm_input_reason = "SpaceMouse HID driver unavailable"
             return None
         if self.device is None:
             if time.monotonic() >= self.retry_at:
                 self._try_connect()
+            self.arm_input_reason = ("SpaceMouse awaiting first HID report" if self.connected
+                                     else "SpaceMouse disconnected")
             return None
 
         state = self._latest_report()
@@ -161,6 +173,7 @@ class SpaceMouseInput:
         dt = 0 if self.last_tick is None else now - self.last_tick
         self.last_tick = now
         if self.report_time <= 0:
+            self.arm_input_reason = "SpaceMouse awaiting first HID report"
             return None
 
         arm = self._arm_sample(state, now, dt)
@@ -175,10 +188,11 @@ class SpaceMouseInput:
     def _latest_report(self):
         # Some models send separate reports for translation, rotation and buttons.
         # Drain the nonblocking HID queue so a queued release takes effect this tick.
-        for _ in range(64):
+        for _ in range(HID_DRAIN_LIMIT):
             try:
                 state = self.device.read()
-            except (self.hid_error, OSError):
+            except (self.hid_error, OSError) as error:
+                self.arm_input_reason = f"SpaceMouse HID read failed ({error})"
                 if not self.wait_for_device:
                     raise
                 self.device.close()
@@ -197,6 +211,7 @@ class SpaceMouseInput:
         self.release_pending = False
         self._reset_gripper_buttons()
         self.last_tick = None
+        self.arm_input_reason = f"SpaceMouse HID queue reached the {HID_DRAIN_LIMIT}-report drain limit"
         return None
 
     def _gripper_command(self, dt):
@@ -214,22 +229,37 @@ class SpaceMouseInput:
         if self.release_pending:
             # Deliver an actual release even if a new press is already queued.
             self.release_pending = False
+            observation = "released" if self._release_edge_seen else "up"
+            self.arm_input_reason = f"SpaceMouse HID reported button {self.button} {observation}"
+            if self._clutch_pressed:
+                self.arm_input_reason += " (already pressed again)"
             return InputSample.stationary()
         if not self._clutch_pressed:
             # An idle, released SpaceMouse may send no further reports.
+            if self._clutch_pressed is None:
+                self.arm_input_reason = "SpaceMouse awaiting a button report"
             return InputSample.stationary() if self.saw_release else None
         # HID_Z_UP is (right, away, up). Facing the robot, UR base axes are
         # (toward the user, right, up), matching the calibrated Quest mapping.
         axes = np.array([-state.y, state.x, state.z, -state.pitch, state.roll, state.yaw])
-        if not np.isfinite(axes).all() or dt > INPUT_TIMEOUT:
-            self.saw_release = False
+        finite_axes = np.isfinite(axes).all()
         axes = np.clip(axes, -1, 1)
         axes[np.abs(axes) < 0.05] = 0
         # HID is event-driven. Silence while the cap is centered is expected
         # even with the button down; only a nonzero cached velocity can go stale.
-        if axes.any() and now - self.motion_time > INPUT_TIMEOUT:
+        motion_age = now - self.motion_time
+        if not finite_axes:
+            self.arm_input_reason = "SpaceMouse reported non-finite motion axes"
+        elif dt > INPUT_TIMEOUT:
+            self.arm_input_reason = f"SpaceMouse poll gap {dt * 1000:.0f} ms (limit {INPUT_TIMEOUT * 1000:g} ms)"
+        elif axes.any() and motion_age > INPUT_TIMEOUT:
+            self.arm_input_reason = (f"SpaceMouse nonzero motion report is {motion_age * 1000:.0f} ms old "
+                                     f"(limit {INPUT_TIMEOUT * 1000:g} ms)")
+        if self.arm_input_reason is not None:
             self.saw_release = False
+            return None
         if not self.saw_release:
+            self.arm_input_reason = f"SpaceMouse waiting for a fresh button {self.button} release"
             return None
         return InputSample(axes[:3] * self.linear_speed * dt,
                            axes[3:] * self.angular_speed * dt, True)

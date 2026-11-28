@@ -107,11 +107,15 @@ class SpaceMouseTests(unittest.TestCase):
         self.assertFalse(self.sample(hid_report(1.01), 1.01).enabled)
         held = hid_report(1.02, button=1, x=1)
         self.assertTrue(self.sample(held, 1.02).enabled)
+        self.assertIsNone(self.device.arm_input_reason)
         self.assertIsNone(self.sample(held, 1.18))
+        self.assertEqual(self.device.arm_input_reason, "SpaceMouse poll gap 160 ms (limit 150 ms)")
         self.assertIsNone(self.sample(hid_report(1.19, button=1), 1.19))
         released = self.sample(hid_report(1.20), 1.20, earlier=[hid_report(1.195, button=1)])
         self.assertFalse(released.enabled)
+        self.assertEqual(self.device.arm_input_reason, "SpaceMouse HID reported button 1 released")
         self.assertTrue(self.sample(hid_report(1.21, button=1), 1.21).enabled)
+        self.assertIsNone(self.device.arm_input_reason)
 
     def test_button_one_stays_pressed_at_rest_and_resumes_on_axis_input(self):
         self.assertEqual(self.device.button, 1)
@@ -120,10 +124,12 @@ class SpaceMouseTests(unittest.TestCase):
         self.assertIsNone(self.device.clutch_pressed)
         self.assertFalse(self.sample(hid_report(1.01, left=1), 1.01).enabled)
         self.assertIs(self.device.clutch_pressed, False)
+        self.assertEqual(self.device.arm_input_reason, "SpaceMouse HID reported button 1 up")
         pressed = hid_report(1.02, button=1, motion_event=False)
         for now in np.arange(1.02, 2.0, 0.02):
             idle = self.sample(pressed, now)
             self.assertTrue(idle.enabled)
+            self.assertIsNone(self.device.arm_input_reason)
             np.testing.assert_array_equal(idle.translation, 0)
         self.assertIs(self.device.clutch_pressed, True)
         motion = self.sample(hid_report(2.01, button=1, x=0.5, button_event=False), 2.01)
@@ -139,6 +145,7 @@ class SpaceMouseTests(unittest.TestCase):
             self.assertTrue(self.sample(hid_report(now, button=1, x=1, motion_event=False), now).enabled)
         self.assertIsNone(self.sample(hid_report(1.2, button=1, x=1, motion_event=False), 1.2))
         self.assertIs(self.device.clutch_pressed, True)
+        self.assertEqual(self.device.arm_input_reason, "SpaceMouse nonzero motion report is 180 ms old (limit 150 ms)")
 
     def test_both_buttons_close_while_carrying_and_either_release_opens_once(self):
         for index, (left, right) in enumerate(((0, 1), (1, 0))):
@@ -208,6 +215,7 @@ class SpaceMouseTests(unittest.TestCase):
         burst = [hid_report(1.22 + i / 10000, left=1, button=1) for i in range(64)]
         self.assertIsNone(self.sample(burst[-1], 1.23, earlier=burst[:-1]))
         self.assertIsNone(self.device.gripper_chord)
+        self.assertIn("64-report drain limit", self.device.arm_input_reason)
 
     def test_synthetic_initial_button_state_and_release_between_ticks(self):
         self.assertIsNone(self.sample(hid_report(-1, button_event=False), 1))
@@ -218,6 +226,8 @@ class SpaceMouseTests(unittest.TestCase):
         pressed = hid_report(1.06, button=1)
         observed = self.sample(pressed, 1.06, earlier=[hid_report(1.05)])
         self.assertFalse(observed.enabled)
+        self.assertTrue(self.device.clutch_pressed)
+        self.assertEqual(self.device.arm_input_reason, "SpaceMouse HID reported button 1 released (already pressed again)")
         self.assertTrue(self.sample(pressed, 1.07).enabled)
 
     def test_usb_wait_throttles_retries_and_unplug_requires_fresh_release(self):
@@ -239,6 +249,7 @@ class SpaceMouseTests(unittest.TestCase):
         self.assertIsNone(self.device.read())
         self.hid.close.assert_called_once()
         self.assertIsNone(self.device.clutch_pressed)
+        self.assertIn("HID read failed (device removed)", self.device.arm_input_reason)
         self.assertIn("대기", self.device.status)
         clock.return_value = 2.2
         self.assertIsNone(self.device.read())

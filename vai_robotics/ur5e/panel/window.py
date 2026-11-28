@@ -36,7 +36,6 @@ _STATE_LABELS = {
     "ready": ("조작 준비 완료", "ready"),
 }
 
-
 def _panel_application():
     app = QApplication.instance()
     if app is not None:
@@ -65,6 +64,8 @@ class PanelWindow:
         self._switch_request = {}
         self._last_measured = None
         self._target_event = None
+        self._tcp_hold_pending_at = None
+        self._last_hold = ""
         self._command_mode = None
         self._loaded_absolute = False
         self._first_frame = True
@@ -180,6 +181,7 @@ class PanelWindow:
 
     def _clear_operator_state(self):
         self._operator_state = None
+        self._enable_target_controls()
         self._update_state_header()
 
     def _expire_speed_feedback(self):
@@ -203,8 +205,23 @@ class PanelWindow:
         for row, name, status in ((0, "Clutch", self.clutch_label), (1, "Gripper", self.gripper_label)):
             grid.addWidget(make_label(name, role="muted"), row, 0, Qt.AlignTop)
             grid.addWidget(status, row, 1, 1, 2)
-        self._add_scale_control(grid, row=2)
-        self._add_open_width_control(grid, row=3, width_mm=open_width_mm)
+        self.last_hold_heading = make_label("Last Hold", role="muted")
+        self.last_hold_label = make_label("", wrap=True)
+        self.last_hold_label.setAccessibleName("Last Hold")
+        self.last_hold_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        grid.addWidget(self.last_hold_heading, 2, 0, Qt.AlignTop)
+        grid.addWidget(self.last_hold_label, 2, 1, 1, 2)
+        self.last_hold_heading.hide()
+        self.last_hold_label.hide()
+        self.tcp_hold = QPushButton("Hold TCP without Clutch · OFF")
+        self.tcp_hold.setCheckable(True)
+        self.tcp_hold.toggled.connect(
+            lambda enabled: self.tcp_hold.setText("Hold TCP without Clutch · " + ("ON" if enabled else "OFF"))
+        )
+        self.tcp_hold.clicked.connect(self._request_tcp_hold)
+        grid.addWidget(self.tcp_hold, 3, 0, 1, 3)
+        self._add_scale_control(grid, row=4)
+        self._add_open_width_control(grid, row=5, width_mm=open_width_mm)
         layout.addLayout(grid)
         self.visual_mount = VisualMountEditor(layout, simulation=self._simulation, robot_ip=self._robot_ip)
         self.visual_mount.toggle.toggled.connect(lambda expanded: self._fit_window(shrink=not expanded))
@@ -248,7 +265,8 @@ class PanelWindow:
         add_divider(layout)
         self._build_target_table(layout)
 
-        layout.addWidget(make_label("Clutch를 누른 상태에서 Apply Target을 선택하세요.", role="muted", wrap=True))
+        self.target_hint = make_label("", role="muted", wrap=True)
+        layout.addWidget(self.target_hint)
         actions = QHBoxLayout()
         actions.setSpacing(6)
         actions.addStretch()
@@ -383,6 +401,7 @@ class PanelWindow:
         self._absolute = mode.endswith("-absolute")
         command = "Absolute" if self._absolute else "Delta"
         self.entry_heading.setText(command)
+        self._show_target_hint()
         self._show_coordinate_hint()
         self.gain.setEnabled(not (self._joint_rings and self._joint_space))
         axes = [f"J{i + 1}" for i in range(6)] if self._joint_space else ("X", "Y", "Z", "Rx", "Ry", "Rz")
@@ -395,6 +414,13 @@ class PanelWindow:
         self.gain_editor.configure("joint" if self._joint_space else "eef", self._control_law == "impedance")
         self._reset_target_editor()
         self._enable_target_controls()
+
+    def _show_target_hint(self):
+        if self._can_hold_tcp():
+            hint = "Clutch를 누르거나 Hold TCP without Clutch를 켠 뒤 Apply Target을 선택하세요."
+        else:
+            hint = "Clutch를 누른 상태에서 Apply Target을 선택하세요."
+        self.target_hint.setText(hint)
 
     def _show_coordinate_hint(self):
         if not self._joint_space:
@@ -471,6 +497,8 @@ class PanelWindow:
         self._select_confirmed(self.control_law_picker, control_law)
         if self._control_law != control_law:
             self._control_law = control_law
+            self._show_target_hint()
+            self._show_coordinate_hint()
             self.gain_editor.configure("joint" if self._joint_space else "eef", control_law == "impedance")
             self._reset_target_editor()
         self._finish_switch("control_law", message)
@@ -488,6 +516,15 @@ class PanelWindow:
         self.message_label.setVisible(bool(message))
         if message and reveal:
             self.scroll.verticalScrollBar().setValue(0)
+
+    def _show_last_hold(self, reason):
+        if reason == self._last_hold:
+            return
+        self._last_hold = reason
+        set_status_text(self.last_hold_label, reason)
+        self.last_hold_heading.setVisible(bool(reason))
+        self.last_hold_label.setVisible(bool(reason))
+        QTimer.singleShot(0, self._fit_window)
 
     @property
     def is_open(self):
@@ -511,6 +548,7 @@ class PanelWindow:
             self._target_event = self._last_measured = None
             self._loaded_absolute = False
             self._show_coordinate_hint()
+            self._show_target_hint()
         self.dry_button.setChecked(dry_run)
         self.run_button.setChecked(not dry_run)
 
@@ -523,12 +561,40 @@ class PanelWindow:
     def take_request(self):
         return self._switch_request.pop("mode", None)
 
+    def _can_hold_tcp(self):
+        return (self._command_mode == "eef-absolute" and self._control_law == "impedance"
+                and (self._applied_dry_run or self._simulation))
+
+    def _request_tcp_hold(self, enabled):
+        stamp = time.monotonic()
+        self._tcp_hold_pending_at = stamp
+        self._target_event = None
+        self._switch_request["tcp_hold"] = {"enabled": enabled, "time": stamp}
+        self._enable_target_controls()
+
+    def _show_tcp_hold(self, enabled, seen_at):
+        # An older telemetry frame can arrive while the operator's click is in flight.
+        if (self._tcp_hold_pending_at is not None
+                and (seen_at is None or seen_at < self._tcp_hold_pending_at)):
+            return
+        self._tcp_hold_pending_at = None
+        self.tcp_hold.setChecked(enabled and self._can_hold_tcp())
+
     def _enable_target_controls(self):
         can_edit = self._pending_switch is None
         for widget in (self.run_button, self.dry_button, self.command_picker, self.control_law_picker,
                        self.gain_editor.toggle, self.gain_editor.body):
             widget.setEnabled(can_edit)
         ready = can_edit and self._last_measured is not None
+        self.tcp_hold.setVisible(self._command_mode == "eef-absolute" and self._control_law == "impedance")
+        if not self._can_hold_tcp():
+            self._tcp_hold_pending_at = None
+            self.tcp_hold.setChecked(False)
+            self._switch_request.pop("tcp_hold", None)
+        can_start_hold = ready and self._operator_state is not None and self._tcp_hold_pending_at is None
+        self.tcp_hold.setEnabled(self._can_hold_tcp() and (self.tcp_hold.isChecked() or can_start_hold))
+        self.tcp_hold.setToolTip("Hold the current TCP pose until switched off." if self._can_hold_tcp()
+                                 else "REAL RUN requires the physical Clutch.")
         self.load_target.setEnabled(ready)
         self.apply_target.setEnabled(ready and (not self._absolute or self._loaded_absolute))
 
@@ -583,8 +649,9 @@ class PanelWindow:
 
     def refresh(self, *, dry_run, clutch, measured, target, message="", gripper="",
                 measured_joints=None, target_joints=None, operator_state="waiting-input", recording=None,
-                speed_comparison=None, tool_payload=None):
+                speed_comparison=None, tool_payload=None, tcp_hold=False, tcp_hold_seen_at=None, last_hold=""):
         self._feedback_timer.start()
+        self._show_last_hold(last_hold)
         if self.speed_comparison is not None:
             was_hidden = self.speed_comparison.section.isHidden()
             self.speed_comparison.refresh(speed_comparison, tool_payload, dry_run=dry_run)
@@ -596,6 +663,7 @@ class PanelWindow:
             self._show_mode(dry_run)
             self._set_message(message)
             self._operator_state = operator_state
+            self._show_tcp_hold(tcp_hold, tcp_hold_seen_at)
             self._update_state_header()
         set_status_text(self.clutch_label, clutch)
         set_status_text(self.gripper_label, gripper)

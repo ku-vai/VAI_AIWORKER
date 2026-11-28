@@ -8,15 +8,36 @@ import time
 
 from .controllers import COMMAND_MODES, CONTROL_LAWS, HZ, TeleopController
 from .rg2 import DEFAULT_GRIP_FORCE_N
+from .teleop_events import teleop_event_log
 from .teleop_session import TeleopSession, clutch_text, operator_state
 
 
 def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper=None,
                gripper_force_n=DEFAULT_GRIP_FORCE_N, command_mode="eef-delta", control_law="position",
                recording=None):
-    session = TeleopSession(device, backend, simulation=sim, dry_run=dry_run, panel=panel, gripper=gripper,
-                            gripper_force_n=gripper_force_n, command_mode=command_mode, control_law=control_law,
-                            monotonic=time.monotonic, recording=recording)
+    run_mode = "DRY RUN" if dry_run else ("SIM RUN" if sim else "REAL RUN")
+    with teleop_event_log() as record:
+        started = (f"Session started · {run_mode} · backend={'sim' if sim else 'real'} · "
+                   f"input={type(device).__name__} · {command_mode} · {control_law}")
+        record(started)
+        print(started, flush=True)
+        try:
+            session = TeleopSession(device, backend, simulation=sim, dry_run=dry_run, panel=panel, gripper=gripper,
+                                    gripper_force_n=gripper_force_n, command_mode=command_mode, control_law=control_law,
+                                    monotonic=time.monotonic, recording=recording, event_sink=record)
+            reason = _run_control_loop(session, backend, sim, panel, gripper)
+        except BaseException as error:
+            reason = type(error).__name__
+            if str(error):
+                reason += f" · {error}"
+            raise
+        finally:
+            ended = f"Session ended · {reason}"
+            record(ended)
+            print(ended, flush=True)
+
+
+def _run_control_loop(session, backend, sim, panel, gripper):
     print("Release the device clutch, then hold it to move. Ctrl+C exits.", flush=True)
     with ExitStack() as cleanup:
         view = backend if sim else None
@@ -33,8 +54,9 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
         while view is None or view.is_running():
             started = time.monotonic()
             if not session.step(view, started):
-                break
+                return "panel closed or disconnected"
             time.sleep(max(0.0, started + 1 / HZ - time.monotonic()))
+        return "viewer closed or disconnected"
 
 
 def _argument_parser():
@@ -119,8 +141,9 @@ def _make_input(args):
 
     if args.input == "quest":
         return QuestInput(host=args.quest_host, port=args.quest_port, hand=args.hand)
-    mouse_only_preview = args.show_panel and args.command_mode.startswith("joint-") and not args.enable_motion
-    return SpaceMouseInput(button=args.button, wait_for_device=args.show_panel, allow_mouse_only=mouse_only_preview)
+    # The panel can switch to TCP hold or joint rings even without a HID device.
+    panel_input = args.show_panel and not args.enable_motion
+    return SpaceMouseInput(button=args.button, wait_for_device=args.show_panel, allow_mouse_only=panel_input)
 
 
 def _make_backend(args):

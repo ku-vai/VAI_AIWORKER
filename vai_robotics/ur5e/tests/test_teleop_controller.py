@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from vai_robotics.ur5e.controllers import CLUTCH_RELEASED, INPUT_UNAVAILABLE
 from vai_robotics.ur5e.teleop import TeleopController, clutch_text
 from vai_robotics.ur5e.teleop_types import InputSample
 
@@ -28,15 +29,33 @@ class TeleopControllerTest(unittest.TestCase):
         np.testing.assert_allclose((rot * self.start_rot.inv()).as_rotvec(), [0, 0, 0.01], atol=1e-10)
         self.controller.update(None, 0.08)
         self.controller.update(self.held, 0.10)
+        self.assertEqual(self.controller.stop_reason, INPUT_UNAVAILABLE)
         self.assertIsNone(self.controller.target)
         self.assertEqual(self.backend.command.call_count, 2)
         self.backend.pose.return_value = np.array([0.45, 0.2, 0.4]), self.start_rot
         self.controller.update(self.rest, 0.12)
         self.controller.update(self.held, 0.14)
+        self.assertIsNone(self.controller.stop_reason)
         np.testing.assert_array_equal(self.controller.target[0], self.backend.pose.return_value[0])
         self.controller.update(self.held, 1.0)
         self.controller.update(self.held, 1.02)
         self.assertIsNone(self.controller.target)
+        self.assertIn("860.0 ms", self.controller.stop_reason)
+        self.assertIn("120 ms", self.controller.stop_reason)
+
+    def test_stop_reason_keeps_first_cause_until_next_armed_gesture(self):
+        self.controller.update(self.rest, 0)
+        self.assertIsNone(self.controller.stop_reason)
+        self.controller.update(self.held, .02)
+        self.controller.update(self.rest, .04)
+        self.assertEqual(self.controller.stop_reason, CLUTCH_RELEASED)
+        self.controller.update(None, .06)
+        self.controller.update(self.rest, .08)
+        self.assertEqual(self.controller.stop_reason, CLUTCH_RELEASED)
+        self.controller.update(self.held, .10)
+        self.controller.update(None, .35)  # Simultaneous gap and missing sample.
+        self.assertIn("Control loop interval 250.0 ms", self.controller.stop_reason)
+        self.assertFalse(self.controller.ready_after_release)
 
     def test_speed_and_lead_are_norm_limits_in_base_frame(self):
         self.controller.update(self.rest, 0)

@@ -82,16 +82,33 @@ class PanelLayoutTest(unittest.TestCase):
         narrow_width = self.window.width()
         self.populate(clutch="버튼 1: SpaceMouse USB 연결을 확인하고 클러치 버튼을 한 번 눌렀다 놓으세요. " * 3,
                       gripper="버튼 0+1: 놓음 · RG2 실측 폭 대기 · 미리보기 75.0 mm · 설정 파지력 40 N. " * 3,
+                      last_hold="REAL RUN · SpaceMouse HID queue reached the 64-report drain limit. " * 3,
                       message="RTDE 연결 대기 중입니다. 로봇의 원격 제어와 컨트롤러의 프로그램 상태를 확인하세요. " * 3)
         self.assertEqual(self.window.width(), narrow_width)
         self.assertEqual(self.scroll.horizontalScrollBar().maximum(), 0)
-        for label in (self.panel.clutch_label, self.panel.gripper_label, self.panel.message_label):
+        for label in (self.panel.clutch_label, self.panel.gripper_label,
+                      self.panel.last_hold_label, self.panel.message_label):
             with self.subTest(label=label.text()):
                 self.assertTrue(label.isVisible())
                 self.assertTrue(label.wordWrap())
                 required_height = label.heightForWidth(label.width())
                 self.assertGreater(required_height, label.fontMetrics().height())
                 self.assertGreaterEqual(label.height(), required_height)
+
+    def test_last_hold_is_visible_across_status_expiry_and_mode_acknowledgement(self):
+        self.open_panel()
+        self.assertTrue(self.panel.last_hold_label.isHidden())
+        self.assertTrue(self.panel.last_hold_heading.isHidden())
+        self.panel.run_button.click()
+        reason = "15:00:00 · SpaceMouse poll gap 190 ms (limit 150 ms)"
+        self.populate(last_hold=reason)
+        self.assertTrue(self.panel.last_hold_label.isVisible())
+        self.assertTrue(self.panel.last_hold_heading.isVisible())
+        self.assertIn("전환 중", self.panel.message_label.text())
+        self.panel.mode_result(dry_run=True, message="Switch rejected")
+        self.panel._feedback_timer.timeout.emit()
+        self.assertEqual(self.panel.last_hold_label.text(), reason)
+        self.assertTrue(self.panel.last_hold_label.isVisible())
 
     def test_scroll_reaches_last_input_with_session_controls_visible(self):
         self.open_panel()

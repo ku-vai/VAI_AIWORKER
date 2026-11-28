@@ -12,6 +12,7 @@ import time
 
 # A clicked target is an input event, just like a sample from the operator device.
 TARGET_TIMEOUT = 0.15
+PANEL_ACK_TIMEOUT = 1.5  # s, the operator display also expires its feedback after this interval
 _CONFIG_REQUESTS = ("command_mode", "control_law", "impedance_gains")
 
 
@@ -53,6 +54,10 @@ def _display_pose(pose):
     return (xyz * 1000).tolist(), rotation.as_rotvec(degrees=True).tolist()
 
 
+def _finite_number(value):
+    return type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+
+
 def _start_window_process(**settings):
     return subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), json.dumps(settings)],
@@ -69,6 +74,11 @@ class TeleopPanel:
     """Qt owns the Cocoa event loop in a separate process from the MuJoCo viewer."""
 
     _targets_valid_since = -math.inf
+    _tcp_hold_seen_at = None
+    _tcp_hold_valid_since = -math.inf
+    _tcp_hold_active = False
+    tcp_hold_stop_reason = None
+    _display_sent_at = None
 
     def __init__(self, *, simulation, device_name, dry_run, robot_ip=None, open_width_mm=None,
                  command_mode="eef-delta", control_law="position", joint_rings=False):
@@ -89,11 +99,14 @@ class TeleopPanel:
         )
         self._messages = _incoming(self._process.stdout)
         self._open = True
+        self._simulation = simulation
+        self._dry_run = dry_run
         self._command_mode = command_mode
         self._control_law = control_law
         self._requests = {}
         self._record_request = None
         self._target_event = None
+        self._tcp_hold_event = None
         self.scale = 1.0
         self._can_send = True
         self._next_update = 0.0
@@ -121,6 +134,10 @@ class TeleopPanel:
         run_mode = None
         self._requests = {}
         self._target_event = None
+        self._tcp_hold_event = None
+        self.tcp_hold_stop_reason = None
+        now = time.monotonic()
+        display_age = 0.0 if self._display_sent_at is None else now - self._display_sent_at
         for event in _drain(self._messages):
             if event is None:
                 self._open = False
@@ -132,6 +149,8 @@ class TeleopPanel:
                     self._requests[name] = event[name]
             if "target" in event:
                 self._target_event = event["target"]
+            if "tcp_hold" in event:
+                self._receive_tcp_hold(event["tcp_hold"])
             if event.get("record") in ("start", "save", "discard"):
                 # The panel permits one recording request until an explicit result arrives.
                 self._record_request = event["record"]
@@ -141,8 +160,18 @@ class TeleopPanel:
                 self.open_width_mm = event["open_width_mm"]
             if "rg2_mount" in event:
                 self.rg2_mount = tuple(event["rg2_mount"])
-            if "ack" in event:
+            if event.get("ack") is True:
+                self._display_sent_at = None
                 self._can_send = True
+        if display_age >= PANEL_ACK_TIMEOUT:
+            self._tcp_hold_valid_since = now
+            if self._tcp_hold_active or self._tcp_hold_event is not None:
+                self._tcp_hold_event = {"enabled": False}
+                timeout = (f"Panel feedback acknowledgement timed out after {display_age:.2f} s "
+                           f"(limit {PANEL_ACK_TIMEOUT:g} s)")
+                if self.tcp_hold_stop_reason:
+                    timeout += f" · {self.tcp_hold_stop_reason}"
+                self.tcp_hold_stop_reason = timeout
         if not self._open:
             self._requests.clear()
             if self._record_request != "save":
@@ -151,7 +180,38 @@ class TeleopPanel:
         pending_configuration = any(value is not None for value in self._requests.values())
         if not self._open or run_mode is not None or pending_configuration:
             self._target_event = None
+            # A hold ON from the old configuration must not arm its replacement.
+            if self._tcp_hold_event is not None and self._tcp_hold_event["enabled"]:
+                self._tcp_hold_event = None
+        elif self._tcp_hold_event is not None:
+            self._target_event = None
         return run_mode
+
+    def _receive_tcp_hold(self, event):
+        if not isinstance(event, dict) or type(event.get("enabled")) is not bool:
+            return
+        stamp = event.get("time")
+        if _finite_number(stamp):
+            self._tcp_hold_seen_at = stamp
+        # Release wins even if several clicks arrive in one control tick.
+        if self._tcp_hold_event is None or not event["enabled"]:
+            self._tcp_hold_event = event
+        if not event["enabled"]:
+            self.tcp_hold_stop_reason = "Hold TCP without Clutch switched OFF in panel"
+
+    def take_tcp_hold(self):
+        event, self._tcp_hold_event = self._tcp_hold_event, None
+        if event is None:
+            return None
+        if not event["enabled"]:
+            return False
+        stamp = event.get("time")
+        if (_finite_number(stamp) and max(self._targets_valid_since, self._tcp_hold_valid_since) <= stamp
+                and 0 <= time.monotonic() - stamp <= TARGET_TIMEOUT
+                and (self._simulation or self._dry_run)
+                and self._command_mode == "eef-absolute" and self._control_law == "impedance"):
+            return True
+        return None
 
     def take_command_mode(self):
         return self._requests.pop("command_mode", None)
@@ -168,22 +228,39 @@ class TeleopPanel:
 
     def take_target(self):
         event, self._target_event = self._target_event, None
-        if (event is None or event.get("command_mode") != self._command_mode
+        if (not isinstance(event, dict) or event.get("command_mode") != self._command_mode
                 or event.get("control_law") != self._control_law):
             return None
-        if event["time"] >= self._targets_valid_since and 0 <= time.monotonic() - event["time"] <= TARGET_TIMEOUT:
-            return event["values"]
-        return None
+        stamp = event.get("time")
+        if not _finite_number(stamp) or stamp < self._targets_valid_since:
+            return None
+        if not 0 <= time.monotonic() - stamp <= TARGET_TIMEOUT:
+            return None
+        values = event.get("values")
+        if "action" in event or not isinstance(values, list) or len(values) != 6:
+            return None
+        if not all(map(_finite_number, values)):
+            return None
+        return values
+
+    def discard_targets_before(self, now):
+        """Invalidate clicks made before a clutch release, control change or fault."""
+        self._targets_valid_since = max(self._targets_valid_since, now)
+        self._target_event = None
 
     def refresh(self, *, dry_run, clutch, measured, target, message="", gripper="",
                 measured_joints=None, target_joints=None, operator_state="waiting-input", recording=None,
-                speed_comparison=None, tool_payload=None):
+                speed_comparison=None, tool_payload=None, tcp_hold=False, last_hold=""):
+        self._dry_run = dry_run
+        self._tcp_hold_active = tcp_hold
         now = time.monotonic()
         if not self.is_open or not self._can_send or now < self._next_update:
             return
         # At most one small display frame can be outstanding, even if Qt stalls.
         state = dict(dry_run=dry_run, clutch=clutch, operator_state=operator_state, measured=_display_pose(measured),
+                     tcp_hold=tcp_hold, tcp_hold_seen_at=self._tcp_hold_seen_at,
                      target=_display_pose(target), message=message[:256], gripper=gripper[:256],
+                     last_hold=last_hold if len(last_hold) <= 512 else last_hold[:511] + "…",
                      measured_joints=None if measured_joints is None else list(map(math.degrees, measured_joints)),
                      target_joints=None if target_joints is None else list(map(math.degrees, target_joints)))
         if recording is not None:
@@ -198,24 +275,28 @@ class TeleopPanel:
             self._open = False
             return
         self._can_send = False
+        self._display_sent_at = now
         self._next_update = now + 0.1
 
     def mode_result(self, *, dry_run, message=""):
+        self._tcp_hold_valid_since = time.monotonic()
+        self._dry_run = dry_run
         self._send_result("mode_result", message, dry_run=dry_run)
 
     def command_mode_result(self, *, command_mode, message=""):
+        self._tcp_hold_valid_since = time.monotonic()
         self._command_mode = command_mode
         self._send_result("command_mode_result", message, command_mode=command_mode)
 
     def control_law_result(self, *, control_law, message=""):
+        self._tcp_hold_valid_since = time.monotonic()
         self._control_law = control_law
         self._send_result("control_law_result", message, control_law=control_law)
 
     def impedance_gains_result(self, *, space, gains, message=""):
         if not message and gains is not None:
             # A late target tagged with the same mode and law can predate these gains.
-            self._targets_valid_since = time.monotonic()
-            self._target_event = None
+            self.discard_targets_before(time.monotonic())
         self._send_result("impedance_gains_result", message, space=space, gains=gains)
 
     def recording_result(self, recording):

@@ -6,12 +6,14 @@ import sys
 import numpy as np
 
 from .connected_preview import ConnectedPreview
-from .controllers import TeleopController
+from .controllers import MAX_TICK_INTERVAL, TeleopController
+from .gesture_history import GestureHistory
 from .inputs.spacemouse import SpaceMouseInput
 from .joint_ring_input import JointRingInput
 from .real import RobotControlStopped, StaleRobotFeedback, TargetValidationExpired
 from .rg2 import DEFAULT_OPEN_WIDTH_MM
 from .rg2_visual import OPEN_WIDTH_MM, RG2Preview
+from .teleop_types import InputSample
 
 
 def clutch_text(device, sample, active):
@@ -60,6 +62,7 @@ class _PanelRequests:
     control_law: str | None = None
     gains: dict | None = None
     target: list[float] | None = None
+    tcp_hold: bool | None = None
 
     @classmethod
     def poll(cls, panel):
@@ -69,7 +72,7 @@ class _PanelRequests:
         if not panel.is_open:
             return None
         return cls(dry_run=dry_run, command_mode=panel.take_command_mode(), control_law=panel.take_control_law(),
-                   gains=panel.take_impedance_gains(), target=panel.take_target())
+                   gains=panel.take_impedance_gains(), target=panel.take_target(), tcp_hold=panel.take_tcp_hold())
 
     @property
     def config_count(self):
@@ -184,7 +187,7 @@ class _SessionGripper:
 
 class TeleopSession:
     def __init__(self, device, backend, *, simulation, dry_run, panel, gripper,
-                 gripper_force_n, command_mode, control_law, monotonic, recording=None):
+                 gripper_force_n, command_mode, control_law, monotonic, recording=None, event_sink=None):
         self.device = device
         self.backend = backend
         self.simulation = simulation
@@ -200,16 +203,20 @@ class TeleopSession:
         self.ring_input = JointRingInput() if isinstance(device, SpaceMouseInput) else None
         self.gripper = _SessionGripper(gripper, simulation, gripper_force_n)
         self.message = ""
-        self._was_active = False
+        self.gestures = GestureHistory(event_sink)
         self._last_report = float("-inf")
         self._last_preview_at = None
         self._preview_paused = False
         self._validation_release_required = False
+        self.tcp_hold = False
+        self._hold_received_input = False
 
     def step(self, view, started):
         """Return False when the panel closes, before sampling or sending commands."""
+        self.gestures.begin_tick()
         requests = _PanelRequests.poll(self.panel)
         if requests is None:
+            self._end_tcp_hold()
             if self.recording is not None and self.panel.take_record_request() == "save":
                 self.recording.save_pending()
             return False
@@ -224,8 +231,29 @@ class TeleopSession:
                 raise
             if not self.controller.dry_run:
                 self._detach_to_preview(error)
+            elif not self._preview_paused:
+                self.gestures.fault(error, self._control_context, self.device)
             self._pause_preview(view, started, requests, record)
         return True
+
+    @property
+    def _control_context(self):
+        arm = self.controller
+        run = "DRY RUN" if arm.dry_run else ("SIM RUN" if self.simulation else "REAL RUN")
+        return f"{run} / {arm.command_mode} / {arm.control_law}"
+
+    def _read_input(self):
+        sample = self.device.read()
+        self.gestures.observed_input(self.device)
+        return sample
+
+    def _report_gesture(self, operator_state):
+        source = "Clutch"
+        if self.tcp_hold:
+            source = "TCP Hold"
+        elif self.ring_input is not None and self.controller.joint_space and self.ring_input.dragging:
+            source = "Joint ring"
+        self.gestures.report(self.controller, self._control_context, self.device, source, operator_state)
 
     def _control_tick(self, view, started, requests, request):
         if self.panel is not None:
@@ -236,8 +264,10 @@ class TeleopSession:
             self.ring_input.poll(view, self.controller)
 
         run_switch = requests.dry_run is not None and requests.dry_run != self.controller.dry_run
+        if requests.dry_run is not None or requests.config_count:
+            self._end_tcp_hold("Panel requested a run mode or control setting")
         # A return to preview takes priority over polling USB or network input.
-        sample = None if run_switch and requests.dry_run else self.device.read()
+        sample = None if run_switch and requests.dry_run else self._read_input()
         if run_switch:
             sample = self._switch_run_mode(requests.dry_run, sample)
 
@@ -264,8 +294,12 @@ class TeleopSession:
     def _pause_preview(self, view, started, requests, record):
         arm = self.controller
         if not self._preview_paused:
+            self._end_tcp_hold()
+            if self.panel is not None:
+                self.panel.discard_targets_before(self.monotonic())
             self._preview_paused = True
             arm.plan(None, self.monotonic(), measured=None)
+            self._report_gesture("waiting-feedback")
             if self.ring_input is not None:
                 self.ring_input.poll(view, arm, reset=True)
             self.gripper.preview.reset(self.gripper.baseline_mm)
@@ -279,12 +313,13 @@ class TeleopSession:
         status = self._record_tick(record, None, started)
         if self.panel is not None:
             self.panel.refresh(dry_run=True, clutch="Waiting for RTDE", measured=None, target=None,
-                               operator_state="waiting-feedback", message=message, recording=status)
+                               operator_state="waiting-feedback", message=message, recording=status, tcp_hold=False,
+                               last_hold=self.gestures.last_hold)
 
     def _resume_preview(self, view, started, requests, record):
         # Drain the device and decline queued REAL/target requests even on the
         # first fresh tick. A new gesture must start against fresh measurements.
-        self.device.read()
+        self._read_input()
         arm = self.controller
         arm.update(None, self.monotonic())  # May still raise StaleRobotFeedback.
         if self.connected_preview is not None:
@@ -292,7 +327,10 @@ class TeleopSession:
         if self.ring_input is not None:
             self.ring_input.poll(view, arm, reset=True)
         self._preview_paused = False
+        if self.panel is not None:
+            self.panel.discard_targets_before(self.monotonic())
         self.message = "RTDE feedback restored · release the controls before starting a new gesture."
+        self.gestures.emit(self.message)
         requests.acknowledge(self.panel, arm, simulation=False, run_switch_requested=True, message=self.message)
         status = self._record_tick(record, None, started)
         self._render(view, self.gripper.baseline_mm, started)
@@ -309,6 +347,7 @@ class TeleopSession:
     def _switch_run_mode(self, dry_run, sample):
         if not dry_run and self.ring_input is not None and self.ring_input.dragging:
             self.message = "Release the joint ring before switching run mode."
+            self.gestures.note("Panel run mode request interrupted the joint ring input")
             return None
         hardware = self.gripper.hardware
         if hardware is not None:
@@ -316,6 +355,7 @@ class TeleopSession:
         self.message = self.controller.set_mode(dry_run, simulation=self.simulation, sample=sample, device=self.device)
         if self.controller.dry_run != dry_run:
             return sample  # Request refused; the old mode still owns the input.
+        self.gestures.note("Panel switched run mode")
         self._validation_release_required = False
         self.gripper.preview.reset(self.gripper.baseline_mm)
         if dry_run and hardware is not None:
@@ -333,6 +373,7 @@ class TeleopSession:
             self.message = ""
         values = None if run_switch else requests.target
         if requests.config_count:
+            self.gestures.note("Arm input discarded for a panel control settings request")
             if self.ring_input is not None and self.ring_input.dragging:
                 self.message = "Release the joint ring before changing settings."
             elif requests.dry_run is None:
@@ -343,18 +384,81 @@ class TeleopSession:
         if self.ring_input is not None:
             if requests.config_count or run_switch:
                 self.ring_input.poll(view, self.controller, reset=True)
+                if run_switch and self.controller.dry_run != requests.dry_run:
+                    self.gestures.note("Arm input reset after the panel run mode request")
                 sample = None
             elif self.controller.joint_space:
                 real_motion = not (self.simulation or self.controller.dry_run)
+                physical_clutch = sample is not None and sample.enabled
                 if real_motion:
                     self.ring_input.real_clutch(view, self.controller, sample)
                 sample = self.ring_input.arm_sample(
                     sample, require_clutch=real_motion, numeric_request=values is not None,
                 )
+                if (self.gestures.source == "Joint ring" and (sample is None or not sample.enabled)
+                        and (not real_motion or physical_clutch)):
+                    reason = ("Joint ring input unavailable from the viewer" if self.ring_input.selection is None
+                              else "Joint ring drag ended in the viewer")
+                    self.gestures.note(reason)
                 if self.ring_input.dragging and values is not None:
                     values = None
                     self.message = "Release the joint ring before applying a panel target."
         return sample, values
+
+    def _end_tcp_hold(self, reason=None):
+        if self.tcp_hold:
+            self.gestures.note(reason)
+            self.tcp_hold = False
+            now = self.monotonic()
+            self.panel.discard_targets_before(now)
+            self.controller.plan(None, now, measured=self.controller.measured)
+            if self.simulation:
+                self.backend.hold()
+
+    def _tcp_hold_input(self, requests, sample, values, now):
+        """Route the panel's virtual clutch only to the simulated arm."""
+        if not self.tcp_hold and requests.tcp_hold is not True:
+            return sample, values
+        arm = self.controller
+        eligible = ((self.simulation or arm.dry_run) and arm.command_mode == "eef-absolute"
+                    and arm.control_law == "impedance")
+        if not eligible or requests.config_count or requests.dry_run is not None:
+            self._end_tcp_hold()
+            return sample, values
+
+        buttons_down = ((sample is not None and (sample.enabled or not sample.buttons_released))
+                        or getattr(self.device, "clutch_pressed", None) is True
+                        or getattr(self.device, "waiting_for_release", False) is True)
+        delayed = arm.last_tick is not None and not 0 <= now - arm.last_tick <= MAX_TICK_INTERVAL
+        if self.tcp_hold:
+            lost_input = self._hold_received_input and sample is None
+            reason = None
+            if requests.tcp_hold is False:
+                reason = getattr(self.panel, "tcp_hold_stop_reason", None)
+                if not isinstance(reason, str):
+                    reason = "Hold TCP without Clutch switched OFF in panel"
+            elif buttons_down:
+                reason = "Physical controls interrupted the panel TCP Hold"
+            elif lost_input:
+                reason = "Panel TCP Hold lost its input sample"
+            elif delayed:
+                reason = (f"Panel TCP Hold control loop interval {(now - arm.last_tick) * 1000:.1f} ms "
+                          f"(allowed 0–{MAX_TICK_INTERVAL * 1000:g} ms)")
+            if reason:
+                self._end_tcp_hold(reason)
+                return None, None
+        else:
+            if buttons_down or arm.active or delayed or values is not None:
+                self.gestures.note("Panel TCP Hold request discarded this tick's arm input")
+                return None, None
+            self.tcp_hold = True
+            self._hold_received_input = False
+            self.panel.discard_targets_before(now)
+            # The panel has its own OFF→ON edge even if no physical device has ever sent a sample.
+            arm.plan(InputSample.stationary(), now, measured=arm.measured)
+        if sample is not None:
+            self._hold_received_input = True
+        return InputSample.stationary(enabled=True), values
 
     def _advance_arm(self, requests, sample, run_switch, view):
         sample, values = self._arm_input(requests, sample, run_switch, view)
@@ -362,6 +466,7 @@ class TeleopSession:
         if self.connected_preview is not None:
             self.connected_preview.read_feedback(self.controller)
         now = self.monotonic()
+        sample, values = self._tcp_hold_input(requests, sample, values, now)
         try:
             notice = self.controller.update(sample, now, values=values, scale=scale)
         except TargetValidationExpired as error:
@@ -369,10 +474,11 @@ class TeleopSession:
             return
         if self.connected_preview is not None:
             self.connected_preview.plan_comparison(self.controller, sample, now, scale=scale, values=values)
-        if values is not None:
+        if notice or values is not None:
             self.message = notice or ""
 
     def _pause_for_new_clutch(self, view, error):
+        self.gestures.fault(error, self._control_context, self.device)
         self._validation_release_required = True
         if self.recording is not None:
             self.recording.fail(str(error))
@@ -383,9 +489,10 @@ class TeleopSession:
         if self.ring_input is not None:
             self.ring_input.poll(view, self.controller, reset=True)
         self.message = str(error)
-        print(f"REAL RUN · {error}", file=sys.stderr, flush=True)
+        print(f"{self._control_context} · {error}", file=sys.stderr, flush=True)
 
     def _detach_to_preview(self, error):
+        self.gestures.fault(error, self._control_context, self.device)
         if self.recording is not None:
             self.recording.fail(str(error))
         hardware = self.gripper.hardware
@@ -399,6 +506,7 @@ class TeleopSession:
         self.message = f"DRY RUN 전환 · {error}"
         if stop_message:
             self.message += f" · {stop_message}"
+            self.gestures.note(stop_message)
         print(self.message, file=sys.stderr, flush=True)
 
     def _recover_to_preview(self, error):
@@ -423,6 +531,8 @@ class TeleopSession:
 
     def _operator_feedback(self, sample):
         arm = self.controller
+        if self.tcp_hold:
+            return ("active" if arm.active else "ready"), "TCP Hold · Panel"
         if self._validation_release_required:
             return "release-clutch", "Release Clutch to re-arm"
         state = operator_state(self.device, sample, arm)
@@ -443,17 +553,16 @@ class TeleopSession:
 
     def _report(self, sample, width, started, recording_status):
         arm = self.controller
-        if arm.active != self._was_active:
-            self._was_active = arm.active
-            print("Clutch active" if arm.active else "Holding", flush=True)
+        state, clutch = self._operator_feedback(sample) if self.panel is not None else (None, None)
+        self._report_gesture(state)
         if self.panel is not None:
             gripper_text = self.gripper.status(self.device, width, arm.dry_run)
             feedback = self.connected_preview.panel_status() if self.connected_preview else {}
-            state, clutch = self._operator_feedback(sample)
             self.panel.refresh(dry_run=arm.dry_run, clutch=clutch, operator_state=state,
                                measured=arm.measured, target=arm.target, measured_joints=arm.measured_joints,
                                target_joints=arm.joint_target, message=self.message,
-                               gripper=gripper_text, recording=recording_status, **feedback)
+                               gripper=gripper_text, recording=recording_status, tcp_hold=self.tcp_hold,
+                               last_hold=self.gestures.last_hold, **feedback)
         elif arm.dry_run and arm.active and started - self._last_report >= 0.5:
             if arm.joint_space:
                 print("Dry-run joints [rad]:", np.round(arm.joint_target, 4), flush=True)

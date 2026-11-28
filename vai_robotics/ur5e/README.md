@@ -28,6 +28,17 @@ python -m vai_robotics.ur5e.teleop --backend real --input spacemouse --robot-ip 
 
 데스크톱에서 teleop을 실행하면 설정 패널이 함께 열린다. 상단에는 Clutch와 제어 루프의 현재 상태가 표시된다. **조작 준비 완료**에서 Clutch를 누르면 현재 실행 모드에 따라 **미리보기 조작 중**, **시뮬레이션 조작 중**, **실기 조작 중**으로 바뀐다. 상태 데이터가 끊기면 **상태 수신 대기**가 표시된다.
 
+조작 중 **Clutch를 놓으세요**가 뜨면 **Input Device → Last Hold**에서 직전 조작이 끝난 이유를 확인한다. `Holding` 이후에도 teleop 루프는 입력과 feedback을 계속 확인한다. 터미널이 시작 시 출력하는 `logs/ur5e/teleop-*.log`에 세션별 전환 시각, 실행 모드, Command Mode, Control Law와 마지막으로 확인한 HID 버튼 상태가 남는다. Episode Record를 켤 필요는 없다.
+
+| 로그 예시 | 의미 |
+| --- | --- |
+| `SpaceMouse HID reported button 1 released` | 장치에서 1번 버튼이 누름에서 놓음으로 바뀐 보고를 받았다. 한 번의 poll 안에서 다시 눌리면 `already pressed again`도 남는다. |
+| `Control loop interval 130.0 ms (allowed 0–120 ms)` · `last HID button 1=pressed` | 마지막으로 확인한 버튼은 눌려 있었다. 두 제어 주기 사이의 시간이 120 ms를 넘어 현재 target을 해제했다. |
+| `SpaceMouse nonzero motion report is 180 ms old (limit 150 ms)` | 캡이 움직인다고 보고된 뒤 150 ms 넘게 축 값이 갱신되지 않아 해당 입력을 폐기했다. |
+| `UR5e feedback is stale` | RTDE timestamp가 갱신되지 않았다. 기록된 경과 시간과 REAL RUN에서 DRY RUN으로 전환됐는지 확인할 수 있다. |
+| `Clutch release required` | 새 조작을 시작하기 전에 버튼 해제가 필요해졌다. 이미 진행 중이던 조작이 끝나면서 같은 안내가 뜨면 해당 `Holding` 이벤트에 `panel=release-clutch`가 붙는다. |
+| `Session ended` | teleop 루프 자체가 끝났다. 뒤에 패널·뷰어 종료, 인터럽트 또는 예외가 기록된다. |
+
 **DRY RUN**에서 Clutch를 누른 채 조작하면 MuJoCo의 가상 팔만 움직인다. Clutch를 놓으면 가상 팔이 기준 자세로 돌아간다. 기준은 시뮬레이션에서는 SIM RUN에 보존된 현재 관절 자세이고, 실기에서는 UR에서 읽은 현재 관절 자세다. 다음에 Clutch를 누르면 그 자세에서 새 미리보기를 시작한다. **Input Scale**은 SpaceMouse 캡이나 Quest로 지정하는 이동과 회전에 적용된다. 패널의 **Measured**와 **Target**에서 TCP 위치(mm)와 rotation vector(°)를 비교할 수 있다.
 
 - **시뮬레이션**은 **SIM RUN**으로 시작한다. 처음부터 미리보기를 열려면 `python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --dry-run`을 실행한다. 노트북에서는 `START_IN_DRY_RUN = True`로 설정한다. 실행 중에는 패널에서 모드를 바꿀 수 있다.
@@ -49,7 +60,7 @@ REAL RUN에서 로봇이 목표를 허용했어도 안전 검사 응답에 150 m
 
 ### Command Mode와 Impedance Control
 
-**Target Control → Command Mode**에서 TCP 또는 Joint를 고르고 Delta 또는 Absolute 입력을 선택한다. Clutch와 Gripper 버튼을 놓은 채 선택하면 같은 세션에서 축 이름, 단위, 실측값이 바뀐다. 이전 모드의 입력값과 목표는 지워진다. Absolute 모드에서 패널로 수치를 입력할 때는 **Load Measured**부터 시작한다.
+**Target Control → Command Mode**에서 TCP 또는 Joint의 Delta/Absolute 입력을 선택한다. Clutch와 Gripper 버튼을 놓은 채 선택하면 같은 세션에서 축 이름, 단위, 실측값이 바뀐다. 이전 모드의 입력값과 목표는 지워진다. Absolute 모드에서 패널로 수치를 입력할 때는 **Load Measured**부터 시작한다.
 
 **Target Control → Control Law**에서 **Position Control** 또는 **Impedance Control**을 선택한다. Clutch와 Gripper 버튼을 놓고 선택하면 현재 Command Mode에서 이전 목표를 지운다. Absolute 모드에서 수치를 입력하려면 새 실측값을 불러온 뒤 목표를 적용한다. 노트북의 `COMMAND_MODE`·`CONTROL_LAW`와 CLI의 `--command-mode`·`--control-law`는 시작값을 정한다. CLI와 실기 노트북의 기본 조합은 `eef-delta`와 `position`이다. 시뮬레이션 노트북은 Joint 링을 바로 조작할 수 있도록 `joint-delta`와 `position`으로 시작한다.
 
@@ -71,9 +82,17 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --command-mo
 | `joint-delta` | SpaceMouse 세션에서 링을 돌린다. Quest는 이동 X/Y/Z로 J1–J3, 회전 X/Y/Z로 J4–J6을 조작한다. 패널에서는 관절별 변화량(°)을 입력한다. |
 | `joint-absolute` | SpaceMouse 세션에서 링을 돌리거나, **Load Measured**로 여섯 관절각을 불러와 편집한 뒤 Clutch를 누른 채 **Apply Target**을 선택한다. |
 
-**Apply Target**은 누를 때 한 번 반영된다. Clutch를 계속 누르면 속도 제한 안에서 목표에 접근하고, 놓거나 입력이 끊기면 목표를 지운다. 다음 조작은 그때의 실측 자세에서 시작한다. 패널에서 입력한 Absolute 목표에도 장치의 Clutch를 사용한다. Python에서는 `controllers.TeleopController.update(sample, now, values=...)`로 같은 경로에 한 번에 여섯 값을 입력한다. EEF 값은 [x, y, z, rx, ry, rz] 순서로 m·rad, 관절값은 J1부터 J6 순서로 rad를 사용한다.
+**Apply Target**은 누를 때 한 번 반영된다. 물리 Clutch로 조작할 때는 누르고 있는 동안 속도 제한 안에서 목표에 접근하고, 놓거나 입력이 끊기면 목표를 지운다. 다음 조작은 그때의 실측 자세에서 시작한다. Python에서는 `controllers.TeleopController.update(sample, now, values=...)`로 같은 경로에 한 번에 여섯 값을 입력한다. EEF 값은 [x, y, z, rx, ry, rz] 순서로 m·rad, 관절값은 J1부터 J6 순서로 rad를 사용한다.
+
+**TCP Absolute + Impedance Control**에서 **Hold TCP without Clutch**를 한 번 클릭하면 현재 TCP 자세를 목표로 잡고, 다시 클릭하면 해제한다. SIM RUN과 DRY RUN에서 사용할 수 있다. 새 목표를 지정하려면 켠 상태에서 **Load Measured → Apply Target**을 사용한다. SIM RUN에서는 MuJoCo에서 손목이나 그리퍼를 Ctrl+오른쪽 드래그한 뒤 놓으면 복원 동작을 볼 수 있다. 로봇 연결 DRY RUN은 실측 자세에서 시작하는 가상 팔에 적용된다. REAL RUN에서는 물리 Clutch를 사용한다.
 
 `--control-law position`은 관절 또는 TCP 위치를 추종한다. `impedance`는 각 축에서 `Stiffness × position error − Damping × measured velocity`로 출력을 계산한다. Cartesian Impedance는 베이스 기준으로 TCP에 가할 힘과 모멘트를, Joint Impedance는 여섯 관절 각각에 가할 토크를 계산한다. [제어식과 출력 한계](impedance.py)
+
+#### MuJoCo에서 TCP Impedance 테스트
+
+**SIM RUN**에서 **TCP · Absolute → Impedance Control**을 선택하고 Clutch를 누른다. MuJoCo 뷰어에서 RG2를 **Ctrl + 오른쪽 드래그**하면 외력이 가해진다. Clutch를 유지한 채 마우스를 놓으면 가상 팔이 원래 TCP Target으로 돌아가는 응답을 볼 수 있다.
+
+#### Impedance Gains
 
 **Target Control → Control Law → Impedance Control**을 선택하고 **TCP Impedance · Stiffness/Damping** 또는 **Joint Impedance · Stiffness/Damping**을 펼친다. 축별 값을 편집한 뒤 Clutch와 Gripper 버튼을 놓고 **Apply Gains**를 누른다. 다음에 Clutch를 누르면 현재 자세에서 새 Gains로 시작한다. Absolute 모드에서는 **Load Measured**로 현재 자세를 불러온 뒤 목표를 입력한다. TCP와 Joint 설정은 한 세션 안에서 별도로 유지되며, 새 세션은 다음 기본값으로 시작한다.
 

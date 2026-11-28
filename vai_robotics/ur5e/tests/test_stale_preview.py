@@ -94,7 +94,7 @@ class StalePreviewTests(unittest.TestCase):
     def test_only_unchanged_timestamps_raise_transient_exception(self):
         robot = RealUR5e("test")
         robot._check_feedback_timestamp(10., 3.)
-        with self.assertRaises(StaleRobotFeedback):
+        with self.assertRaisesRegex(StaleRobotFeedback, r"timestamp unchanged for 1000\.0 ms \(limit 150 ms\)"):
             robot._check_feedback_timestamp(10., 4.)
         for stamp in (float("nan"), 9.):
             with self.assertRaises(RuntimeError) as caught:

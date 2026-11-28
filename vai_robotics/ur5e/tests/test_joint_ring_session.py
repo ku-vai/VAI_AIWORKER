@@ -51,6 +51,7 @@ class JointRingSessionTests(unittest.TestCase):
                     writer = self.backend.command_joints if law == "position" else self.backend.command_joint_impedance
                     np.testing.assert_allclose(writer.call_args.args[0], expected)
                     self.assertIsNone(self.step(JointDrag(1, None)))
+                    self.assertEqual(self.panel.refresh.call_args.kwargs["last_hold"], "Joint ring drag ended in the viewer")
 
     def test_real_clutch_does_not_arm_an_old_mouse_press_or_resume_after_input_loss(self):
         self.start(sim=False)
@@ -64,6 +65,7 @@ class JointRingSessionTests(unittest.TestCase):
         self.backend.command_joints.assert_not_called()
         self.assertIsNotNone(self.step(JointDrag(2, 1, 1.), cap))
         self.assertIsNone(self.step(None, cap))  # Stale viewer, still physically clutched.
+        self.assertIn("unavailable from the viewer", self.panel.refresh.call_args.kwargs["last_hold"])
         self.assertIsNone(self.step(JointDrag(2, 1, 1.), cap))
         self.step(JointDrag(2, None), cap)
         self.assertIsNotNone(self.step(JointDrag(3, 1, 1.), cap))

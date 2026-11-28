@@ -16,6 +16,8 @@ MAX_JOINT_LEAD = 0.12         # rad per joint from feedback
 JOINT_RAD_PER_METRE = 5.0     # translation channels drive joints 1–3 in joint-delta
 COMMAND_MODES = ("eef-delta", "eef-absolute", "joint-delta", "joint-absolute")
 CONTROL_LAWS = ("position", "impedance")
+CLUTCH_RELEASED = "Arm input reported Clutch released"
+INPUT_UNAVAILABLE = "No valid arm input sample"
 
 
 def bounded_vector(vector, limit):
@@ -44,6 +46,7 @@ class TeleopController:
         self.backend = backend
         self.dry_run = dry_run
         self.measured = None
+        self.stop_reason = None  # Keep the cause through idle/re-arm ticks.
         self._reset_targets()
 
     @property
@@ -58,9 +61,14 @@ class TeleopController:
     def active(self):
         return self.target is not None or self.joint_target is not None
 
-    def _reset_targets(self):
+    def _reset_targets(self, reason=None):
         self.ready_after_release = False
         self.last_tick = None
+        self._clear_gesture(reason)
+
+    def _clear_gesture(self, reason=None):
+        if reason is not None and self.active:
+            self.stop_reason = reason
         self.target = self.joint_target = self.goal = None
         self.target_from_device = False
 
@@ -101,7 +109,7 @@ class TeleopController:
             self.backend.set_impedance_gains(space, gains)
         except ValueError as error:
             return f"Stiffness / Damping을 적용할 수 없습니다. {error}"
-        self._reset_targets()
+        self._reset_targets("Impedance gains changed")
         self.measured = self.measured_joints = None
         return ""
 
@@ -121,7 +129,7 @@ class TeleopController:
         self.backend.hold()
         if change_writer:
             self.backend.set_joint_impedance_writer(needs_joint_writer)
-        self._reset_targets()
+        self._reset_targets(f"Control configuration changed to {command_mode} / {control_law}")
         self.measured = self.measured_joints = None
         self.command_mode = command_mode
         self.control_law = control_law
@@ -146,7 +154,7 @@ class TeleopController:
             reason = self._real_run_input_error(sample, device)
             if reason:
                 return reason
-        self._reset_targets()
+        self._reset_targets("Run mode change requested")
         if simulation:
             self.backend.hold()
         else:
@@ -181,24 +189,30 @@ class TeleopController:
         self.measured = measured
         self.measured_joints = measured_joints
 
-        if not self._update_clutch(sample, dt):
-            self.target = self.joint_target = self.goal = None
+        release_reason = self._update_clutch(sample, dt)
+        if release_reason is not None:
+            self._clear_gesture(release_reason)
             if values is not None:
                 return "Clutch를 놓았다 다시 누른 상태에서 Apply Target을 누르세요."
             return
 
+        self.stop_reason = None
         # A delayed tick may advance the target by at most two control periods.
-        return self._advance_target(sample, min(dt, 2 / HZ), scale, values)
+        dt = min(dt, 2 / HZ)
+        return self._advance_target(sample, dt, scale, values)
 
     def _update_clutch(self, sample, dt):
-        """Return whether this tick may advance a target. Input loss requires a new release."""
-        if sample is None or not 0.0 <= dt <= MAX_TICK_INTERVAL:
+        """Return why this tick cannot advance a target, or None for an armed input."""
+        if not 0.0 <= dt <= MAX_TICK_INTERVAL:
             self.ready_after_release = False
-            return False
+            return f"Control loop interval {dt * 1000:.1f} ms (allowed 0–{MAX_TICK_INTERVAL * 1000:g} ms)"
+        if sample is None:
+            self.ready_after_release = False
+            return INPUT_UNAVAILABLE
         if not sample.enabled:
             self.ready_after_release = True
-            return False
-        return self.ready_after_release
+            return CLUTCH_RELEASED
+        return None if self.ready_after_release else "Waiting for a fresh Clutch release"
 
     def _advance_target(self, sample, dt, scale, values):
         starting = not self.active

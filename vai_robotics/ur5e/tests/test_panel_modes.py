@@ -11,6 +11,81 @@ from vai_robotics.ur5e.teleop_panel import TeleopPanel, _PanelWindow
 
 
 class CommandModeProtocolTest(unittest.TestCase):
+    def test_unresponsive_qt_releases_tcp_hold_and_needs_a_new_click_after_recovery(self):
+        panel = TeleopPanel.__new__(TeleopPanel)
+        panel._messages, panel._open = Queue(), True
+        panel._simulation, panel._dry_run = True, False
+        panel._command_mode, panel._control_law = "eef-absolute", "impedance"
+        panel._process = Mock()
+        panel._process.poll.return_value = None
+        panel._process.stdin = io.StringIO()
+        panel._can_send, panel._next_update = True, 0.
+        with patch("vai_robotics.ur5e.teleop_panel.time.monotonic", return_value=10.) as now:
+            telemetry = dict(dry_run=False, clutch="", measured=None, target=None)
+            panel.refresh(**telemetry, tcp_hold=True, last_hold="SpaceMouse poll gap")
+            self.assertEqual(json.loads(panel._process.stdin.getvalue())["last_hold"], "SpaceMouse poll gap")
+            now.return_value = 11.4
+            panel.poll()
+            self.assertIsNone(panel.take_tcp_hold())
+            now.return_value = 11.5
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), False)
+            self.assertEqual(panel.tcp_hold_stop_reason,
+                             "Panel feedback acknowledgement timed out after 1.50 s (limit 1.5 s)")
+            panel.refresh(**telemetry, tcp_hold=False)
+            # Even a fresh queued click accompanying the stalled frame's ACK is obsolete.
+            panel._messages.put({"ack": True, "tcp_hold": {"enabled": True, "time": 11.51}})
+            now.return_value = 11.52
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), False)
+            panel.refresh(**telemetry)
+            panel._messages.put({"ack": True})
+            panel.poll()
+            self.assertIsNone(panel.take_tcp_hold())
+            self.assertIsNone(panel.tcp_hold_stop_reason)
+            panel._messages.put({"tcp_hold": {"enabled": True, "time": 11.53}})
+            now.return_value = 11.54
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), True)
+
+    def test_tcp_hold_activation_is_fresh_and_scoped_and_release_wins(self):
+        panel = TeleopPanel.__new__(TeleopPanel)
+        panel._messages, panel._open = Queue(), True
+        panel._simulation, panel._dry_run = False, True
+        panel._command_mode, panel._control_law = "eef-absolute", "impedance"
+        target = dict(command_mode="eef-absolute", control_law="impedance", time=10., values=[0.] * 6)
+
+        def click(enabled, stamp):
+            panel._messages.put({"tcp_hold": {"enabled": enabled, "time": stamp}, "target": target})
+
+        with patch("vai_robotics.ur5e.teleop_panel.time.monotonic", return_value=10.):
+            for stamp in (9.8, 10.1, True, "10"):
+                click(True, stamp)
+                panel.poll()
+                self.assertIsNone(panel.take_tcp_hold())
+                self.assertIsNone(panel.take_target())
+            click(True, 9.98)
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), True)
+            self.assertIsNone(panel.take_tcp_hold())
+            click(False, 5.)
+            click(True, 9.99)
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), False)
+            self.assertEqual(panel.tcp_hold_stop_reason, "Hold TCP without Clutch switched OFF in panel")
+            self.assertEqual(panel._tcp_hold_seen_at, 9.99)
+            click(True, 9.99)
+            panel._messages.put({"mode": False})
+            self.assertIs(panel.poll(), False)
+            self.assertIsNone(panel.take_tcp_hold())
+            panel._dry_run = False
+            click(True, 10.)
+            panel.poll()
+            self.assertIsNone(panel.take_tcp_hold())
+            click(False, 9.)
+            panel.poll()
+            self.assertIs(panel.take_tcp_hold(), False)
+
     def test_only_targets_for_the_acknowledged_mode_reach_control(self):
         panel = TeleopPanel.__new__(TeleopPanel)
         panel._messages = Queue()
@@ -77,6 +152,40 @@ class CommandPickerTest(unittest.TestCase):
     def refresh(self):
         self.panel.refresh(dry_run=True, clutch="놓음", measured=self.pose,
                            measured_joints=self.joints, target=None)
+
+    def test_tcp_hold_accepts_panel_only_start_and_preserves_newer_clicks(self):
+        panel = self.panel
+        self.assertTrue(panel.tcp_hold.isHidden())
+        self.select_mode("eef-absolute")
+        panel.command_mode_result(command_mode="eef-absolute")
+        panel.control_law_result(control_law="impedance")
+        frame = dict(dry_run=True, clutch="", measured=self.pose, target=None, operator_state="waiting-device")
+        panel.refresh(**frame)
+        self.assertTrue(panel.tcp_hold.isEnabled())
+        self.assertFalse(panel.tcp_hold.isChecked())
+        panel.tcp_hold.click()
+        request = panel.take_operator_events()["tcp_hold"]
+        self.assertIs(request["enabled"], True)
+        self.assertTrue(panel.tcp_hold.text().endswith("ON"))
+        stamp = request["time"]
+        panel.refresh(**frame, tcp_hold=False, tcp_hold_seen_at=stamp - 1.)
+        self.assertTrue(panel.tcp_hold.isChecked())
+        panel.refresh(**frame, tcp_hold=True, tcp_hold_seen_at=stamp)
+        panel.tcp_hold.click()
+        self.assertTrue(panel.tcp_hold.text().endswith("OFF"))
+        stop = panel.take_operator_events()["tcp_hold"]
+        self.assertIs(stop["enabled"], False)
+        panel.refresh(**frame, tcp_hold=True, tcp_hold_seen_at=stamp)
+        self.assertFalse(panel.tcp_hold.isChecked())
+        panel.refresh(**frame, tcp_hold=False, tcp_hold_seen_at=stop["time"])
+        self.assertTrue(panel.tcp_hold.isEnabled())
+        self.assertEqual(panel.take_operator_events(), {})
+
+        panel._simulation = False  # Connected real backend switching from DRY to REAL.
+        panel.refresh(**dict(frame, dry_run=False), tcp_hold=True)
+        self.assertFalse(panel.tcp_hold.isChecked())
+        self.assertFalse(panel.tcp_hold.isEnabled())
+        self.assertIn("REAL RUN", panel.tcp_hold.toolTip())
 
     def select_mode(self, command_mode):
         picker = self.panel.command_picker

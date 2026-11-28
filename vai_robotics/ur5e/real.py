@@ -268,8 +268,10 @@ class RealUR5e:
             raise RuntimeError("UR5e controller clock restarted.")
         if timestamp != self._timestamp:
             self._timestamp, self._updated_at = timestamp, now
-        if now - self._updated_at >= self.FEEDBACK_TIMEOUT:
-            raise StaleRobotFeedback("UR5e feedback is stale.")
+        age = now - self._updated_at
+        if age >= self.FEEDBACK_TIMEOUT:
+            raise StaleRobotFeedback(f"UR5e feedback is stale. RTDE timestamp unchanged for {age * 1000:.1f} ms "
+                                     f"(limit {self.FEEDBACK_TIMEOUT * 1000:g} ms).")
 
     def _service_motion_writer(self, now):
         running = self._owned_program_running()

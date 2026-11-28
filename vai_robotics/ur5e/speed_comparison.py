@@ -46,9 +46,15 @@ class SpeedComparison:
             return
         # Feedback on this tick reflects the previous command. Advancing the
         # new command here would give the simulation a one-sample head start.
-        pose = self.view.advance_comparison(previous.target, previous.joint_target,
-                                            impedance=previous.gains is not None,
-                                            incremental=previous.delta, dt=dt)
+        if previous.admittance_settings is not None:
+            pose = self.view.replay_admittance(previous.target, previous.replay_force, dt)
+            if pose is None:
+                self._invalidate()
+                return
+        else:
+            pose = self.view.advance_comparison(previous.target, previous.joint_target,
+                                                impedance=previous.gains is not None, incremental=previous.delta,
+                                                dt=dt)
         speeds = _speeds(previous.actual_speed, frame.actual_speed, self.pose, pose, dt)
         if not np.isfinite(speeds).all():
             self._invalidate()
@@ -83,7 +89,9 @@ class SpeedComparison:
 
     @staticmethod
     def _has_feedback(frame):
-        return (frame.payload is not None and math.isfinite(frame.feedback_timestamp)
+        valid_force = frame.admittance_settings is None or (frame.replay_force is not None
+                                                             and all(map(math.isfinite, frame.replay_force)))
+        return (valid_force and frame.payload is not None and math.isfinite(frame.feedback_timestamp)
                 and all(map(math.isfinite, frame.actual_speed)))
 
     def update(self, frame):

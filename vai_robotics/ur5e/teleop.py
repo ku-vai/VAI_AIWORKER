@@ -89,6 +89,8 @@ def _argument_parser():
 def _parse_args(argv):
     parser = _argument_parser()
     args = parser.parse_args(argv)
+    if args.control_law == "admittance" and args.command_mode != "eef-absolute":
+        parser.error("TCP Admittance requires --command-mode eef-absolute")
     if args.backend == "real" and not args.robot_ip:
         parser.error("--backend real requires --robot-ip")
     if args.gripper_ip and args.backend != "real":
@@ -106,7 +108,7 @@ def _parse_args(argv):
 
     has_display = sys.platform != "linux" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     args.show_panel = has_display and not args.no_panel and not args.headless
-    if args.command_mode.endswith("-absolute") and not args.show_panel:
+    if args.command_mode.endswith("-absolute") and args.control_law != "admittance" and not args.show_panel:
         parser.error("Absolute teleoperation requires the target panel. "
                      "Use TeleopController.update(values=...) for headless targets.")
     recording_options = (args.record_dir, args.record_task, args.record_max_seconds)

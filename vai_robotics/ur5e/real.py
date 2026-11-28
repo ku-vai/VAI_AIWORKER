@@ -6,6 +6,7 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from . import admittance
 from .impedance import TCP_SPEED_LIMITS, ImpedanceSettings, cartesian_wrench
 from .payload import ToolPayload
 
@@ -43,7 +44,7 @@ class RealUR5e:
     MAX_ANGLE_LEAD = 0.15  # rad, relative to the measured TCP
     MAX_JOINT_LEAD = 0.15  # rad per joint
     FORCE_SPEED_LIMITS = TCP_SPEED_LIMITS
-    RTDE_FIELDS = ("timestamp", "actual_TCP_pose", "actual_TCP_speed", "actual_q",
+    RTDE_FIELDS = ("timestamp", "actual_TCP_pose", "actual_TCP_speed", "actual_TCP_force", "actual_q",
                    "runtime_state", "robot_mode", "safety_mode")
     PAYLOAD_FIELDS = ("payload", "payload_cog")
 
@@ -65,6 +66,10 @@ class RealUR5e:
         self._timestamp = None
         self._updated_at = 0.0
         self._heartbeat_at = 0.0
+        self._admittance_motion = None
+        self._admittance_stamp = None
+        self._admittance_anchor = None
+        self.admittance_observation = None
 
     def __enter__(self):
         if self._receive is not None:
@@ -164,7 +169,8 @@ class RealUR5e:
         return self._gains.snapshot(space)
 
     def set_impedance_gains(self, space, gains):
-        if (space, self._active_mode) in (("eef", "force"), ("joint", "joint_impedance")):
+        if (space, self._active_mode) in (("eef", "force"), ("joint", "joint_impedance"),
+                                          ("admittance", "admittance")):
             raise ValueError("Release the clutch before changing active impedance gains.")
         self._gains.set(space, gains)
 
@@ -386,11 +392,82 @@ class RealUR5e:
                                   wrench.tolist(), 2, list(self.FORCE_SPEED_LIMITS),
                                   reason="UR5e rejected the Cartesian impedance wrench.")
 
+    def _admittance_feedback(self):
+        receiver = self._receive
+        signals = (receiver.getActualTCPPose(), receiver.getActualTCPSpeed(),
+                   receiver.getActualTCPForce(), receiver.getActualQ())
+        values = np.asarray(signals, dtype=float)
+        return values if values.shape == (4, 6) and np.isfinite(values).all() else None
+
+    def _admittance_velocity(self, anchor, stamp, signals):
+        pose, twist, wrench, joints = signals
+        if self._admittance_motion is None:
+            if (np.linalg.norm(twist[:3]) > 0.005 or np.linalg.norm(twist[3:]) > 0.05
+                    or np.linalg.norm(wrench[:3]) > admittance.START_LOAD or np.linalg.norm(pose[:3] - anchor) > 0.003):
+                raise admittance.AdmittanceStopped("Start TCP Admittance at rest with the tool unloaded.")
+            self._admittance_motion = admittance.AdmittanceMotion()
+            self._admittance_anchor = np.array(anchor, copy=True)
+            dt = 0.
+        else:
+            if not np.array_equal(self._admittance_anchor, anchor):
+                raise admittance.AdmittanceStopped("TCP Admittance equilibrium changed during the gesture.")
+            dt = stamp - self._admittance_stamp
+            if dt == 0:
+                return None
+        velocity = self._admittance_motion.advance(wrench[:3], pose[:3] - anchor, self._gains.admittance, dt)
+        admittance.translation_joint_rates(admittance.flange_jacobian(joints), velocity)
+        return velocity
+
+    def _check_admittance_path(self, pose, velocity):
+        if np.any(velocity):
+            # Include stopping distance at maximum speed and the command watchdog interval.
+            lookahead = 1 / self.WATCHDOG_HZ + admittance.MAX_SPEED / admittance.MAX_ACCEL
+            future = np.r_[pose[:3] + velocity * lookahead, pose[3:]]
+            self._check_target(self._control.isPoseWithinSafetyLimits, future.tolist(),
+                               "TCP Admittance path exceeds robot safety limits.", "TCP Admittance")
+
+    def command_admittance(self, xyz, rotation):
+        """Run the Python velocity controller from one coherent RTDE sample per tick."""
+        self._stop_other_mode("admittance")
+        if not self.motion_enabled:
+            return
+        started = time.monotonic()
+        try:
+            self.pose()  # Feedback freshness, safety and writer ownership, including direct callers.
+            feedback = self._feedback_sample(self._admittance_feedback)
+            if feedback is None:
+                raise admittance.AdmittanceStopped("TCP Admittance feedback is unavailable.")
+            stamp, signals = feedback
+            self._check_feedback_timestamp(stamp, started)
+            if started - self._updated_at > admittance.MAX_SAMPLE_AGE:
+                raise admittance.AdmittanceStopped("TCP Admittance feedback arrived late.")
+            velocity = self._admittance_velocity(xyz, stamp, signals)
+            if velocity is None:
+                return
+            self._check_admittance_path(signals[0], velocity)
+            if time.monotonic() - min(started, self._updated_at) > admittance.MAX_SAMPLE_AGE:
+                raise admittance.AdmittanceStopped("TCP Admittance sample expired during validation.")
+            self._active_mode = "admittance"
+            self._require_command(self._control.speedL, [*velocity.tolist(), 0., 0., 0.],
+                                  admittance.MAX_ACCEL, self.period, reason="UR5e rejected the TCP velocity.")
+        except admittance.AdmittanceStopped as error:
+            self.hold()
+            raise TargetValidationExpired(f"{error} Release Clutch to re-arm.") from error
+        except (RuntimeError, OSError):
+            self.hold()
+            raise
+        self._admittance_stamp = stamp
+        self.admittance_observation = stamp, signals[1], signals[2, :3]
+
     def hold(self):
         """Stop servoing once on clutch release; remain in the current physical pose."""
+        self._admittance_motion = self._admittance_stamp = self._admittance_anchor = None
+        self.admittance_observation = None
         mode, self._active_mode = self._active_mode, None
         if mode is not None and self._owned_program_running():
-            if mode == "force":
+            if mode == "admittance":
+                self._require_command(self._control.speedStop, admittance.MAX_ACCEL, reason="UR5e did not acknowledge speedStop.")
+            elif mode == "force":
                 self._require_command(self._control.forceModeStop, reason="UR5e did not acknowledge forceModeStop.")
             elif mode == "joint_impedance":
                 self._require_command(self._control.hold, reason="UR5e did not acknowledge joint impedance stop.")

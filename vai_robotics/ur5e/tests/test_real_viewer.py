@@ -30,6 +30,38 @@ class RealViewerTests(unittest.TestCase):
         self.viewer.update(q=self.q, measured_tcp=self.tcp, dry_run=dry_run, target=target,
                            gripper_width_mm=width)
 
+    def test_admittance_replays_tool_force_with_the_selected_gains(self):
+        from vai_robotics.ur5e.admittance import AdmittanceSettings
+        from vai_robotics.ur5e.payload import ToolPayload
+        from vai_robotics.ur5e.sim_teleop import SimBackend
+
+        sim = self.enterContext(SimBackend(headless=True))
+        q, pose = sim.joints(), sim.pose()
+        settings = AdmittanceSettings(mass=10.).as_dict()
+        phases, dry_speeds = [], []
+
+        def batches(fd):
+            for tick in range(16):
+                force = (5., 0., 0.) if tick else (0.,) * 3
+                self.viewer.update(q=q, measured_tcp=pose, dry_run=False, target=None, comparison_target=pose,
+                                   feedback_timestamp=3 + tick * .02, actual_tcp_speed=(0.,) * 6,
+                                   payload=ToolPayload(1., (0., 0., .05)), admittance_settings=settings,
+                                   replay_force=force)
+                raw = os.read(fd, real_viewer._FRAME.size)
+                yield [real_viewer._Snapshot.decode(real_viewer._FRAME.unpack(raw))]
+
+        def report(grip, stamp, result):
+            phases.append(result["phase"])
+            if result["phase"] == "live":
+                dry_speeds.append(result["dry_mm_s"])
+
+        with patch.object(real_viewer, "_frame_batches", batches):
+            real_viewer._display(sim, self.read_fd, lambda: None, report)
+        self.assertEqual(phases[0], "waiting")
+        self.assertEqual(phases[-1], "live")
+        self.assertGreater(max(dry_speeds), 5)
+        self.assertEqual(sim.get_impedance_gains("admittance"), settings)
+
     def test_rg2_mount_setting_reaches_frames_in_both_modes_and_resets(self):
         expected = (-3.5, 7.5, 24., 90., -30., 45.)
         self.assertLessEqual(real_viewer._FRAME.size, 512)

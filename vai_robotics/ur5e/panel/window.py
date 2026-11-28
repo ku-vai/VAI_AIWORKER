@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QScrollArea, QSlider, QStyle, QVBoxLayout, QWidget,
 )
 
+from .admittance_editor import AdmittanceEditor
 from .impedance_editor import ImpedanceEditor
 from .recording import EpisodeControls
 from .tcp_speed import TCPSpeedComparison
@@ -260,6 +261,8 @@ class PanelWindow:
         self._build_mode_selectors(layout)
         self.gain_editor = ImpedanceEditor(layout, self._request_impedance_gains)
         self.gain_editor.toggle.toggled.connect(lambda expanded: self._fit_window(shrink=not expanded))
+        self.admittance_editor = AdmittanceEditor(layout, self._request_impedance_gains)
+        self.admittance_editor.toggle.toggled.connect(lambda expanded: self._fit_window(shrink=not expanded))
         self.coordinate_label = make_label("", role="muted", wrap=True)
         layout.addWidget(self.coordinate_label)
         add_divider(layout)
@@ -288,6 +291,7 @@ class PanelWindow:
         self.control_law_picker = ModePicker()
         self.control_law_picker.addItem("Position Control", "position")
         self.control_law_picker.addItem("Impedance Control", "impedance")
+        self.control_law_picker.addItem("TCP Admittance", "admittance")
         self.control_law_picker.setCurrentIndex(self.control_law_picker.findData(self._control_law))
         self.control_law_picker.currentIndexChanged.connect(self._request_control_law)
         config = QGridLayout()
@@ -416,14 +420,19 @@ class PanelWindow:
         self._enable_target_controls()
 
     def _show_target_hint(self):
-        if self._can_hold_tcp():
+        if self._control_law == "admittance":
+            hint = "Hold Clutch to capture the measured pose. Release Clutch to stop."
+        elif self._can_hold_tcp():
             hint = "Clutch를 누르거나 Hold TCP without Clutch를 켠 뒤 Apply Target을 선택하세요."
         else:
             hint = "Clutch를 누른 상태에서 Apply Target을 선택하세요."
         self.target_hint.setText(hint)
 
     def _show_coordinate_hint(self):
-        if not self._joint_space:
+        if self._control_law == "admittance":
+            text = ("Base XYZ · Ctrl + right-drag the RG2 in MuJoCo." if self._simulation or self._applied_dry_run
+                    else "Base XYZ · Guide the tool by hand. Release the tool to return to the Clutch pose.")
+        elif not self._joint_space:
             text = "Base Frame · Rotation Vector (Rx/Ry/Rz)"
         elif not self._joint_rings:
             text = "Joint Angles · J1–J6"
@@ -456,7 +465,8 @@ class PanelWindow:
             self._begin_switch("control_law", requested, self.control_law_picker.itemText(index))
 
     def _request_impedance_gains(self, space, gains):
-        self._begin_switch("impedance_gains", {"space": space, "gains": gains}, "Stiffness/Damping")
+        self._begin_switch("impedance_gains", {"space": space, "gains": gains},
+                           "Admittance Settings" if space == "admittance" else "Stiffness/Damping")
 
     def _begin_switch(self, kind, value, caption):
         if self._pending_switch is not None:
@@ -506,7 +516,10 @@ class PanelWindow:
 
     def impedance_gains_result(self, *, space, gains, message=""):
         accepted = not message and gains is not None
-        self.gain_editor.result(space, gains, accepted)
+        if space == "admittance":
+            self.admittance_editor.result(gains)
+        else:
+            self.gain_editor.result(space, gains, accepted)
         if accepted:
             self._reset_target_editor()
         self._finish_switch("impedance_gains", message)
@@ -562,7 +575,7 @@ class PanelWindow:
         return self._switch_request.pop("mode", None)
 
     def _can_hold_tcp(self):
-        return (self._command_mode == "eef-absolute" and self._control_law == "impedance"
+        return (self._command_mode == "eef-absolute" and self._control_law in ("impedance", "admittance")
                 and (self._applied_dry_run or self._simulation))
 
     def _request_tcp_hold(self, enabled):
@@ -583,10 +596,22 @@ class PanelWindow:
     def _enable_target_controls(self):
         can_edit = self._pending_switch is None
         for widget in (self.run_button, self.dry_button, self.command_picker, self.control_law_picker,
-                       self.gain_editor.toggle, self.gain_editor.body):
+                       self.gain_editor.toggle, self.gain_editor.body,
+                       self.admittance_editor.toggle, self.admittance_editor.body):
             widget.setEnabled(can_edit)
+        admittance = self._control_law == "admittance"
+        self.admittance_editor.configure(admittance)
+        self.control_law_picker.model().item(self.control_law_picker.findData("admittance")).setEnabled(
+            self._command_mode == "eef-absolute")
+        self.command_picker.setEnabled(can_edit and not admittance)
+        self.entry_heading.setVisible(not admittance)
+        for box in self.target_inputs:
+            box.setVisible(not admittance)
+        self.load_target.setVisible(self._absolute and not admittance)
+        self.apply_target.setVisible(not admittance)
+        self.gain.setEnabled(not admittance and not (self._joint_rings and self._joint_space))
         ready = can_edit and self._last_measured is not None
-        self.tcp_hold.setVisible(self._command_mode == "eef-absolute" and self._control_law == "impedance")
+        self.tcp_hold.setVisible(self._command_mode == "eef-absolute" and self._control_law in ("impedance", "admittance"))
         if not self._can_hold_tcp():
             self._tcp_hold_pending_at = None
             self.tcp_hold.setChecked(False)

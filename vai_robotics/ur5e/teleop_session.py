@@ -81,7 +81,7 @@ class _PanelRequests:
     @property
     def gain_space(self):
         space = self.gains.get("space") if isinstance(self.gains, dict) else None
-        return space if space in ("eef", "joint") else None
+        return space if space in ("eef", "joint", "admittance") else None
 
     def configure(self, controller, *, simulation, sample, device):
         """Apply a single settings request only after the execution mode is settled."""
@@ -421,7 +421,7 @@ class TeleopSession:
             return sample, values
         arm = self.controller
         eligible = ((self.simulation or arm.dry_run) and arm.command_mode == "eef-absolute"
-                    and arm.control_law == "impedance")
+                    and arm.control_law in ("impedance", "admittance"))
         if not eligible or requests.config_count or requests.dry_run is not None:
             self._end_tcp_hold()
             return sample, values
@@ -520,14 +520,26 @@ class TeleopSession:
         if self.simulation:
             impedance_preview = arm.dry_run and arm.active and arm.control_law == "impedance"
             elapsed = None if self._last_preview_at is None else started - self._last_preview_at
-            self._last_preview_at = started if impedance_preview else None
+            admittance_preview = arm.dry_run and arm.active and arm.control_law == "admittance"
+            self._last_preview_at = started if impedance_preview or admittance_preview else None
             self.backend.tick(
                 dry_run=arm.dry_run, target=arm.target, joint_target=arm.joint_target if arm.dry_run else None,
-                gripper_width_mm=width, preview_impedance=impedance_preview,
+                gripper_width_mm=width, preview_impedance=impedance_preview, preview_admittance=admittance_preview,
                 preview_delta=impedance_preview and arm.target_from_device, preview_dt=elapsed,
             )
         elif view is not None:
             self.connected_preview.render(view, arm, width)
+        preview = self.backend if self.simulation else view
+        if (arm.active and arm.control_law == "admittance" and (self.simulation or arm.dry_run)
+                and preview is not None):
+            reason = preview.admittance_stop_reason()
+            if reason:
+                panel_clutch = self.tcp_hold
+                self._end_tcp_hold(reason)
+                self._pause_for_new_clutch(view, reason)
+                if panel_clutch:
+                    # The virtual clutch is already off. A new panel ON edge can re-arm it.
+                    self._validation_release_required = False
 
     def _operator_feedback(self, sample):
         arm = self.controller

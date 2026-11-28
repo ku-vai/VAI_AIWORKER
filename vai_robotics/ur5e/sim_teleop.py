@@ -11,6 +11,7 @@ from .impedance_preview import ImpedancePreview
 from .payload import ToolPayload
 from .rg2_visual import DEFAULT_VISUAL_MOUNT, OPEN_WIDTH_MM, normalize_visual_mount, set_rg2_width
 from .sim import load_simulation
+from .sim_admittance import SimAdmittance
 from .teleop_types import INPUT_TIMEOUT
 
 
@@ -29,6 +30,8 @@ class SimBackend:
         self.sim = None
         self.active = False
         self._equilibrium = None
+        self._admittance = None
+        self._shadow_admittance = None
         self.tick_count = 0
         self._shadow = None
         self._impedance_preview = None
@@ -62,6 +65,8 @@ class SimBackend:
             raise
         self.active = False
         self._equilibrium = None
+        self._admittance = None
+        self._shadow_admittance = None
         self.tick_count = 0
         self._last_measured_width = OPEN_WIDTH_MM
         self._payload = None
@@ -106,6 +111,10 @@ class SimBackend:
 
     def pose(self):
         return self._flange_pose(self.sim.data)
+
+    def admittance_stop_reason(self):
+        motion = self._shadow_admittance if self._previewing else self._admittance
+        return motion.stopped if motion else None
 
     def joints(self):
         return self.sim.data.qpos.copy()
@@ -201,6 +210,8 @@ class SimBackend:
         self.active = True
 
     def command_joint_impedance(self, q):
+        if self._admittance is not None:
+            self.hold()
         self._equilibrium = self._checked_joints(q).copy()
         self.active = True
 
@@ -210,17 +221,34 @@ class SimBackend:
     def set_impedance_gains(self, space, gains):
         if self._equilibrium is not None:
             active_space = "eef" if isinstance(self._equilibrium, tuple) else "joint"
+            if self._admittance is not None:
+                active_space = "admittance"
             if space == active_space:
                 raise ValueError("Release the clutch before changing active impedance gains.")
         self._gains.set(space, gains)
 
     def command_cartesian_impedance(self, xyz, rotation):
+        if self._admittance is not None:
+            self.hold()
         xyz = np.asarray(xyz, dtype=float)
         if (xyz.shape != (3,) or not np.isfinite(xyz).all()
                 or not isinstance(rotation, Rotation) or not rotation.single or not np.isfinite(rotation.as_quat()).all()):
             raise ValueError("Expected a finite TCP position and a single orientation.")
         self._equilibrium = xyz.copy(), rotation
         self.active = True
+
+    def command_admittance(self, xyz, rotation):
+        if self._admittance is None:
+            self.hold()
+            self._admittance = SimAdmittance(self.sim.model)
+        self._equilibrium = np.array(xyz, copy=True), rotation
+        self.active = True
+
+    def _step_admittance(self, motion, data, target, tcp_xyz, dt, replay_force=None):
+        jac = np.empty((6, self.sim.model.nv))
+        mujoco.mj_jac(self.sim.model, data, jac[:3], jac[3:], tcp_xyz, motion.tool)
+        motion.step(self.sim.model, data, target[0], tcp_xyz, jac, self._gains.admittance, dt, self._mouse_push,
+                    replay_force=replay_force)
 
     def _impedance_torque(self, data):
         if isinstance(self._equilibrium, tuple):
@@ -247,6 +275,11 @@ class SimBackend:
         sim = self.sim
         model, data = sim.model, sim.data
         self.tick_count += 1
+        if self._admittance is not None:
+            self._step_admittance(self._admittance, data, self._equilibrium, self.pose()[0], self.period)
+            data.time = self.tick_count * self.period
+            sim.increase_wall_time()
+            return
         nstep = round((self.tick_count * self.period - data.time) / sim.dt)
         # The parser writes gravity compensation into qfrc_applied. Preserve
         # torques applied by the caller (contacts and mouse forces use separate fields).
@@ -278,11 +311,15 @@ class SimBackend:
         """Latch measured joint positions on release; keep holding on subsequent ticks."""
         if self.active:
             self._enable_mouse_push(False)
+            if self._admittance is not None:
+                self.sim.data.qvel[:] = 0
             self.sim.data.ctrl[:] = self.sim.data.qpos
             self._equilibrium = None
+            self._admittance = None
             self.active = False
 
     def _reset_shadow_to_arm(self, measured_tcp):
+        self._shadow_admittance = None
         self._impedance_preview.reset()
         mujoco.mj_resetData(self.sim.model, self._shadow)
         self._shadow.qpos[:] = self.sim.data.qpos
@@ -296,17 +333,25 @@ class SimBackend:
             inverse_rotation = rotation.inv()
             self._flange_to_tcp = inverse_rotation.apply(tcp_xyz - xyz), inverse_rotation * tcp_rotation
 
-    def _update_shadow(self, target, joint_target, measured_tcp, reset_preview, impedance, dt, incremental):
+    def _update_shadow(self, target, joint_target, measured_tcp, reset_preview, impedance, dt, incremental,
+                       admittance=False):
         if target is None and joint_target is None:
             self._reset_shadow_to_arm(measured_tcp)
             self._preview_mode = None
             return
         mode = ("joint" if joint_target is not None else "eef", impedance)
         # A renderer can skip every released frame between two clutches.
+        if admittance:
+            mode = ("eef", "admittance")
         if reset_preview or mode != self._preview_mode:
             self._reset_shadow_to_arm(measured_tcp)
         self._preview_mode = mode
-        if impedance:
+        if admittance:
+            if self._shadow_admittance is None:
+                self._shadow_admittance = SimAdmittance(self.sim.model)
+            xyz, _ = self._impedance_preview.tcp_pose(self._flange_to_tcp)
+            self._step_admittance(self._shadow_admittance, self._shadow, target, xyz, dt)
+        elif impedance:
             self._impedance_preview.advance(target, joint_target, self._flange_to_tcp, dt, incremental)
         elif joint_target is not None:
             q = np.asarray(joint_target, dtype=float)
@@ -328,6 +373,16 @@ class SimBackend:
         self._mirror_joints(measured_q)
         self._reset_shadow_to_arm(measured_tcp)
         self._preview_mode = ("joint" if joint else "eef", impedance)
+        return self._impedance_preview.tcp_pose(self._flange_to_tcp)
+
+    def replay_admittance(self, target, force, dt):
+        """Drive the shadow with the external force recorded at the previous RTDE sample."""
+        if self._shadow_admittance is None:
+            self._shadow_admittance = SimAdmittance(self.sim.model)
+        xyz, _ = self._impedance_preview.tcp_pose(self._flange_to_tcp)
+        self._step_admittance(self._shadow_admittance, self._shadow, target, xyz, dt, replay_force=force)
+        if self._shadow_admittance.stopped:
+            return None
         return self._impedance_preview.tcp_pose(self._flange_to_tcp)
 
     def advance_comparison(self, target, joint_target, *, impedance, incremental, dt):
@@ -362,6 +417,9 @@ class SimBackend:
                 sim.viewer_text_overlay("RG2", "Width unavailable", loc="top left")
         elif self._mouse_push is not None and self._mouse_push.enabled:
             sim.viewer_text_overlay("Tool push", "Ctrl + right-drag on RG2", loc="top left")
+        stopped = self.admittance_stop_reason()
+        if stopped:
+            sim.viewer_text_overlay("Holding", stopped, loc="top left")
         if display_tcp is not None:
             xyz, rotation = display_tcp
             sim.plot_T(p=xyz, R=rotation.as_matrix(), axis_len=0.08, axis_width=0.004)
@@ -369,10 +427,11 @@ class SimBackend:
 
     def tick(self, *, dry_run=False, target=None, joint_target=None, measured_q=None, measured_tcp=None,
              reset_preview=False, gripper_width_mm=None, preview_impedance=False, preview_dt=None,
-             preview_delta=False, comparing=False):
+             preview_delta=False, comparing=False, preview_admittance=False):
         """Advance live physics, mirror RTDE joints, or articulate the independent preview."""
         mirroring_robot = measured_q is not None
-        self._enable_mouse_push(not dry_run and not mirroring_robot and isinstance(self._equilibrium, tuple))
+        self._enable_mouse_push((dry_run and preview_admittance and target is not None) or
+                                (not dry_run and not mirroring_robot and isinstance(self._equilibrium, tuple)))
         self._update_gripper_width(gripper_width_mm, measured=mirroring_robot and not dry_run)
         if mirroring_robot:
             self._mirror_joints(measured_q)
@@ -383,7 +442,7 @@ class SimBackend:
         if dry_run:
             dt = self.period if preview_dt is None else preview_dt
             self._update_shadow(target, joint_target, measured_tcp, reset_preview, preview_impedance, dt,
-                                preview_delta)
+                                preview_delta, preview_admittance)
         elif not comparing:
             self._preview_mode = None
 
@@ -392,7 +451,7 @@ class SimBackend:
         display_tcp = measured_tcp
         if dry_run:
             display_tcp = target
-            if joint_target is not None or (preview_impedance and target is not None):
+            if joint_target is not None or ((preview_impedance or preview_admittance) and target is not None):
                 display_tcp = self.preview_pose()
         self._render_frame(
             display_tcp, mirroring_robot=mirroring_robot, width_available=gripper_width_mm is not None,

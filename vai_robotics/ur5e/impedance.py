@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .admittance import AdmittanceSettings
 from .impedance_gains import (
     JOINT_DAMPING, JOINT_STIFFNESS, TCP_DAMPING, TCP_STIFFNESS,
     default_impedance_gains, validate_impedance_gains,
@@ -16,11 +17,15 @@ class ImpedanceSettings:
     """Keep validated, preconverted coefficients per backend and control space."""
 
     def __init__(self):
+        self.admittance = AdmittanceSettings()
         self._profiles = {}
         for space in ("eef", "joint"):
             self.set(space, default_impedance_gains(space))
 
     def set(self, space, gains):
+        if space == "admittance":
+            self.admittance = AdmittanceSettings.from_dict(gains)
+            return
         validated = validate_impedance_gains(space, gains)
         self._profiles[space] = {name: np.asarray(values) for name, values in validated.items()}
 
@@ -30,6 +35,8 @@ class ImpedanceSettings:
         return self._profiles[space]
 
     def snapshot(self, space):
+        if space == "admittance":
+            return self.admittance.as_dict()
         return {name: values.tolist() for name, values in self.coefficients(space).items()}
 
 

@@ -15,7 +15,8 @@ MAX_JOINT_SPEED = 0.5         # rad/s per joint
 MAX_JOINT_LEAD = 0.12         # rad per joint from feedback
 JOINT_RAD_PER_METRE = 5.0     # translation channels drive joints 1–3 in joint-delta
 COMMAND_MODES = ("eef-delta", "eef-absolute", "joint-delta", "joint-absolute")
-CONTROL_LAWS = ("position", "impedance")
+CONTROL_LAWS = ("position", "impedance", "admittance")
+ADMITTANCE_MODE_HINT = "Select TCP · Absolute for TCP Admittance."
 CLUTCH_RELEASED = "Arm input reported Clutch released"
 INPUT_UNAVAILABLE = "No valid arm input sample"
 
@@ -39,6 +40,8 @@ class TeleopController:
                  joint_limits=None):
         if command_mode not in COMMAND_MODES or control_law not in CONTROL_LAWS:
             raise ValueError("Unknown UR5e command mode or control law")
+        if control_law == "admittance" and command_mode != "eef-absolute":
+            raise ValueError(ADMITTANCE_MODE_HINT)
         self.command_mode = command_mode
         self.control_law = control_law
         self.measured_joints = None
@@ -97,7 +100,8 @@ class TeleopController:
         return ""
 
     def set_impedance_gains(self, space, gains, *, simulation, sample, device=None):
-        if self.control_law != "impedance" or space != ("joint" if self.joint_space else "eef"):
+        expected = "admittance" if self.control_law == "admittance" else ("joint" if self.joint_space else "eef")
+        if self.control_law == "position" or space != expected:
             return "현재 Command Mode에 맞는 TCP 또는 Joint 설정인지, Impedance Control이 선택되어 있는지 확인하세요."
         reason = self._release_check(simulation, sample, device)
         if reason:
@@ -114,6 +118,8 @@ class TeleopController:
         return ""
 
     def _configure(self, command_mode, control_law, simulation, sample, device):
+        if control_law == "admittance" and command_mode != "eef-absolute":
+            return ADMITTANCE_MODE_HINT
         if (command_mode, control_law) == (self.command_mode, self.control_law):
             return ""
         reason = self._release_check(simulation, sample, device)
@@ -199,6 +205,13 @@ class TeleopController:
         self.stop_reason = None
         # A delayed tick may advance the target by at most two control periods.
         dt = min(dt, 2 / HZ)
+        if self.control_law == "admittance":
+            if self.target is None:
+                xyz, rotation = measured
+                self.target = xyz.copy(), rotation
+            if values is not None:
+                return "TCP Admittance holds the pose captured on Clutch."
+            return
         return self._advance_target(sample, dt, scale, values)
 
     def _update_clutch(self, sample, dt):
@@ -258,6 +271,8 @@ class TeleopController:
                 self.backend.command_joint_impedance(self.joint_target)
             else:
                 self.backend.command_joints(self.joint_target)
+        elif self.control_law == "admittance":
+            self.backend.command_admittance(*self.target)
         elif self.control_law == "impedance":
             self.backend.command_cartesian_impedance(*self.target)
         else:

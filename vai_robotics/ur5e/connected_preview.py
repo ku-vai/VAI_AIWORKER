@@ -22,6 +22,7 @@ class ConnectedPreview:
 
     def plan_comparison(self, arm, sample, now, *, scale, values):
         if arm.dry_run:
+            self._planner = None
             return
         plan = self._planner
         if plan is None or (plan.command_mode, plan.control_law) != (arm.command_mode, arm.control_law):
@@ -39,6 +40,13 @@ class ConnectedPreview:
         if arm.active and arm.control_law == "impedance":
             gains = arm.backend.get_impedance_gains("joint" if arm.joint_space else "eef")
         stamp, twist = self._speed_feedback or (None, None)
+        admittance_settings = None
+        force = None
+        if arm.active and arm.control_law == "admittance":
+            admittance_settings = arm.backend.get_impedance_gains("admittance")
+            if not arm.dry_run:
+                # Replay exactly the force used to generate this tick's velocity.
+                stamp, twist, force = arm.backend.admittance_observation or (None, None, None)
         view.update(q=q, measured_tcp=arm.measured, dry_run=arm.dry_run,
                     target=arm.target if arm.dry_run else None,
                     joint_target=arm.joint_target if arm.dry_run else None,
@@ -48,7 +56,8 @@ class ConnectedPreview:
                     comparison_target=plan.target if plan else None,
                     comparison_joints=plan.joint_target if plan else None,
                     comparison_gains=gains if plan else None,
-                    comparison_delta=plan.target_from_device if plan else False)
+                    comparison_delta=plan.target_from_device if plan else False,
+                    admittance_settings=admittance_settings, replay_force=force)
         self.comparison_status = view.speed_comparison()
 
     def panel_status(self):

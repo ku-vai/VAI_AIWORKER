@@ -209,7 +209,7 @@ class TeleopPanel:
         if (_finite_number(stamp) and max(self._targets_valid_since, self._tcp_hold_valid_since) <= stamp
                 and 0 <= time.monotonic() - stamp <= TARGET_TIMEOUT
                 and (self._simulation or self._dry_run)
-                and self._command_mode == "eef-absolute" and self._control_law == "impedance"):
+                and self._command_mode == "eef-absolute" and self._control_law in ("impedance", "admittance")):
             return True
         return None
 

@@ -92,6 +92,18 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --command-mo
 
 **SIM RUN**에서 **TCP · Absolute → Impedance Control**을 선택하고 Clutch를 누른다. MuJoCo 뷰어에서 RG2를 **Ctrl + 오른쪽 드래그**하면 외력이 가해진다. Clutch를 유지한 채 마우스를 놓으면 가상 팔이 원래 TCP Target으로 돌아가는 응답을 볼 수 있다.
 
+#### TCP Admittance
+
+**Target Control → TCP · Absolute → TCP Admittance**를 선택한다. Clutch를 놓고 **TCP Admittance · XYZ**에서 Virtual Mass, Damping, Stiffness, Force Deadband를 편집한 뒤 **Apply Settings**를 누른다. 기본값은 11.25 kg, 30 N·s/m, 300 N/m, 2 N이며 XYZ에 동일하게 적용된다.
+
+- Clutch를 누르면 그 시점의 실측 TCP가 equilibrium이 된다. RG2에 가한 외력으로 Base XYZ가 움직이고 angular velocity 명령은 0이다. Clutch를 누른 채 손을 떼면 Stiffness가 기준점으로 되돌린다. Stiffness를 0으로 설정하면 Damping으로 감속한다. Clutch를 놓으면 정지하고 다음 Clutch 입력에서 기준점을 새로 잡는다.
+- **SIM RUN / DRY RUN**에서는 MuJoCo에서 RG2를 **Ctrl + 오른쪽 드래그**해 가상 외력을 준다. 패널의 **Hold TCP without Clutch**를 켜면 마우스만으로도 시험할 수 있다. 로봇에 연결한 DRY RUN에서는 외력과 움직임 모두 가상 팔에 적용된다.
+- **REAL RUN**에서는 장착된 RG2의 Payload·CoG가 설정된 상태에서, 정지한 도구에 손을 떼고 물리 Clutch를 누른다. 시작 시 측정 force가 2 N을 넘으면 거부한다. 장착 상태에서 무접촉 force가 높으면 Payload·CoG와 센서 영점을 확인한다. 측정 중 자동으로 영점을 변경하지 않는다.
+- Python이 동일 RTDE packet의 실측 pose, TCP velocity, force, joint angles를 읽고, force deadband와 실제 TCP 변위를 사용해 속도를 계산한다. 목표 주기는 50 Hz이고 XYZ 속도·가속도 norm은 0.06 m/s와 0.3 m/s²로 제한한다. 60 ms를 초과한 sample, 20 N을 초과한 외력, singularity 또는 joint speed 한계에서 정지한다. 실기에는 ur_rtde의 `speedL`을 쓰고 Clutch 해제 시 `speedStop`을 보낸다. Arm Safety 및 RTDE watchdog도 적용된다.
+- REAL RUN의 TCP Speed Comparison은 입력으로 측정한 외력을 MuJoCo에 재생한다. 가상 팔은 속도 추종을 가정한 모델이므로 실제 속도와 차이가 날 수 있다.
+
+[Python 제어식](admittance.py) · [UR 공식 Admittance 예제](https://github.com/UniversalRobots/URScript_Examples/tree/main/admittance-control) · [UR5e nominal DH parameters](https://www.universal-robots.com/articles/ur/application-installation/dh-parameters-for-calculations-of-kinematics-and-dynamics)
+
 #### Impedance Gains
 
 **Target Control → Control Law → Impedance Control**을 선택하고 **TCP Impedance · Stiffness/Damping** 또는 **Joint Impedance · Stiffness/Damping**을 펼친다. 축별 값을 편집한 뒤 Clutch와 Gripper 버튼을 놓고 **Apply Gains**를 누른다. 다음에 Clutch를 누르면 현재 자세에서 새 Gains로 시작한다. Absolute 모드에서는 **Load Measured**로 현재 자세를 불러온 뒤 목표를 입력한다. TCP와 Joint 설정은 한 세션 안에서 별도로 유지되며, 새 세션은 다음 기본값으로 시작한다.

@@ -13,13 +13,14 @@ import subprocess
 import sys
 import time
 
+from .admittance import AdmittanceSettings
 from .payload import ToolPayload
 from .rg2_visual import DEFAULT_VISUAL_MOUNT, normalize_visual_mount
 from .teleop_types import JointDrag
 
 
 # Each write is atomic even on a pipe with POSIX minimum PIPE_BUF (512 bytes).
-_FRAME = struct.Struct("<dQI7? 6d 6d 6d d 12d 4d d 6d Q 6d")
+_FRAME = struct.Struct("<dQI7? 6d 6d 6d d 12d 4d d 6d Q 6d 4d 3d")
 _HZ = 50
 _MAX_FRAME_AGE = 0.15
 _ZERO_AXES = (0.0,) * 6
@@ -45,6 +46,8 @@ class _Snapshot:
     actual_speed: tuple
     ring_epoch: int = 0
     rg2_mount: tuple = DEFAULT_VISUAL_MOUNT
+    admittance_settings: tuple | None = None
+    replay_force: tuple | None = None
 
     @classmethod
     def decode(cls, data):
@@ -58,7 +61,9 @@ class _Snapshot:
         return cls(now, grip, index, dry, comparing, released, delta, q, (measured[:3], Rotation.from_rotvec(measured[3:])),
                    target, preview if joints else None, None if math.isnan(width) else width,
                    gains if impedance else None, None if math.isnan(mass) else ToolPayload(mass, cog),
-                   feedback_timestamp, speed, data[52], data[53:59])
+                   feedback_timestamp, speed, data[52], data[53:59],
+                   None if math.isnan(data[59]) else data[59:63],
+                   None if math.isnan(data[63]) else data[63:66])
 
 
 class RealViewer:
@@ -109,7 +114,8 @@ class RealViewer:
     def update(self, *, q, measured_tcp, dry_run, target, joint_target=None, gripper_width_mm=None,
                preview_gains=None, preview_delta=False, payload=None, comparison_target=None,
                comparison_joints=None, comparison_gains=None, comparison_delta=False,
-               actual_tcp_speed=None, feedback_timestamp=None):
+               actual_tcp_speed=None, feedback_timestamp=None, admittance_settings=None,
+               replay_force=None):
         comparing = not dry_run and (comparison_target is not None or comparison_joints is not None)
         if not dry_run:
             target, joint_target = comparison_target, comparison_joints
@@ -117,7 +123,7 @@ class RealViewer:
         joints = joint_target is not None
         clutched = target is not None or joints
         impedance = clutched and preview_gains is not None
-        mode = (dry_run, joints, impedance) if clutched else None
+        mode = (dry_run, joints, impedance, admittance_settings is not None) if clutched else None
         released = self._preview_mode is not None and mode is None
         if clutched and self._preview_mode != mode:
             self._generation += 1
@@ -139,11 +145,15 @@ class RealViewer:
         damping = preview_gains["damping"] if impedance else _ZERO_AXES
         load = (payload.mass_kg, *payload.cog_m) if payload is not None else (math.nan,) * 4
         speed = actual_tcp_speed if actual_tcp_speed is not None else (math.nan,) * 6
+        admittance = ((math.nan,) * 4 if admittance_settings is None
+                      else (admittance_settings["mass"], admittance_settings["damping"],
+                            admittance_settings["stiffness"], admittance_settings["deadband"]))
         frame = _FRAME.pack(now, self._generation, self._index, dry_run, clutched, joints, impedance,
                             impedance and preview_delta, comparing, released, *q, *xyz, *rotation.as_rotvec(), *preview,
                             math.nan if gripper_width_mm is None else gripper_width_mm, *stiffness, *damping,
                             *load, math.nan if feedback_timestamp is None else feedback_timestamp, *speed,
-                            self._ring_epoch, *self._rg2_mount)
+                            self._ring_epoch, *self._rg2_mount,
+                            *admittance, *(replay_force if replay_force is not None else (math.nan,) * 3))
         try:
             os.write(self._process.stdin.fileno(), frame)
         except (BlockingIOError, BrokenPipeError):
@@ -177,6 +187,18 @@ class RealViewer:
         if result["phase"] == "live" and time.monotonic() - timestamp > _MAX_FRAME_AGE:
             return {"phase": "unavailable"}
         return result
+
+    def _preview_feedback(self):
+        self._poll_feedback()
+        if self._latest_result is None:
+            return {}
+        grip, stamp, result = self._latest_result
+        if grip != self._generation or time.monotonic() - stamp > _MAX_FRAME_AGE:
+            return {}
+        return result
+
+    def admittance_stop_reason(self):
+        return self._preview_feedback().get("admittance_stop")
 
     def is_running(self):
         return self._process is not None and self._process.poll() is None
@@ -234,6 +256,9 @@ def _snapshots(fd):
 def _configure_preview(view, frame, applied_gains):
     if frame.payload is not None:
         view.set_payload(frame.payload)
+    if frame.admittance_settings is not None and applied_gains.get("admittance") != frame.admittance_settings:
+        view.set_impedance_gains("admittance", AdmittanceSettings(*frame.admittance_settings).as_dict())
+        applied_gains["admittance"] = frame.admittance_settings
     if frame.gains is not None:
         space = "joint" if frame.joint_target is not None else "eef"
         if applied_gains.get(space) != frame.gains:
@@ -271,8 +296,11 @@ def _display(view, fd, poll_events, report=None):
                   joint_target=frame.joint_target if frame.dry_run else None,
                   measured_q=frame.q, measured_tcp=frame.measured_tcp, gripper_width_mm=frame.width_mm,
                   reset_preview=regripped, preview_impedance=frame.dry_run and frame.gains is not None,
+                  preview_admittance=frame.dry_run and frame.admittance_settings is not None,
                   preview_delta=frame.dry_run and frame.delta, preview_dt=dt, comparing=frame.comparing)
         if report is not None:
+            if frame.dry_run and frame.admittance_settings is not None:
+                result = {**result, "admittance_stop": view.admittance_stop_reason()}
             if frame.ring_epoch:
                 report(frame.grip, frame.timestamp, result, frame.ring_epoch, view.joint_drag())
             else:

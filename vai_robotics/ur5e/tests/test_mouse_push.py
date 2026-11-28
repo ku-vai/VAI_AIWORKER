@@ -56,6 +56,26 @@ class MousePushTest(unittest.TestCase):
         self.assertLess(np.linalg.norm(self.arm.pose()[0] - start), deflection * .25)
         np.testing.assert_array_equal(self.arm.sim.data.xfrc_applied, 0.)
 
+    def test_clutched_admittance_shadow_responds_to_rg2_drag(self):
+        self.arm.hold()
+        target = self.arm.pose()
+        def tick():
+            self.arm.tick(dry_run=True, target=target, preview_admittance=True)
+        tick()
+        self.viewer.data = self.arm._shadow
+        self.button(self.viewer.window, glfw.MOUSE_BUTTON_RIGHT, glfw.PRESS, glfw.MOD_CONTROL)
+        self.assertTrue(self.push.active)
+        self.viewer._cursor_pos_callback(self.viewer.window, 336, 240)
+        for _ in range(12):
+            tick()
+        self.assertIsNone(self.arm.admittance_stop_reason())
+        distance = np.linalg.norm(self.arm.preview_pose()[0] - target[0])
+        self.assertGreater(distance, .0001)
+        self.button(self.viewer.window, glfw.MOUSE_BUTTON_RIGHT, glfw.RELEASE, glfw.MOD_CONTROL)
+        for _ in range(200):
+            tick()
+        self.assertLess(np.linalg.norm(self.arm.preview_pose()[0] - target[0]), .0001)
+
     def test_non_tool_picks_and_mode_transitions_cancel_the_drag(self):
         window = self.viewer.window
         right = glfw.MOUSE_BUTTON_RIGHT

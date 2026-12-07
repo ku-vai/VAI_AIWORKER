@@ -196,7 +196,8 @@ class FixedQuestSimulationTest(unittest.TestCase):
         goal[left] += [.06, .03, -.02, .01, .005, -.01, .002]
         goal[right] += [.02, -.01, .005, .005, -.005, .002, .001]
         head = self.names.index("head_joint1")
-        goal[head] += .05
+        # Negative step: the bringup start 0.69 sits 0.005 below the 0.6951 upper limit.
+        goal[head] -= .05
         limits = np.ones(len(self.names))
         self.env_ik.forward(q=goal, joint_names=self.names)
         legacy = apply_sg2_joint_rate_limit(self.env_ik, self.names, previous, .01, limits)
@@ -206,7 +207,7 @@ class FixedQuestSimulationTest(unittest.TestCase):
                                           coordinated_groups=[self.arms["left"], self.arms["right"]])
         np.testing.assert_allclose(result["qpos"][left]-previous[left], (goal-previous)[left]/6)
         np.testing.assert_allclose(result["qpos"][right]-previous[right], (goal-previous)[right]/2)
-        self.assertAlmostEqual(result["qpos"][head]-previous[head], .01)
+        self.assertAlmostEqual(result["qpos"][head]-previous[head], -.01)
         self.assertTrue(np.all(np.abs(result["qpos"]-previous) <= .01+1e-12))
         np.testing.assert_allclose(result["group_scales"], [1/6, .5])
         self.env_ik.forward(q=goal, joint_names=self.names)

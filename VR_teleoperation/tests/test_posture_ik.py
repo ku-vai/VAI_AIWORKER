@@ -19,18 +19,19 @@ from package.fixed_quest_sim import reset_sg2_sim
 from package.posture_ik import SG2PostureIK
 
 
-# Two independently generated configurations of the default wrist pose. The
-# second bends the physical elbow to the other side despite keeping q4 < 0.
+# Two independently generated configurations of the default wrist pose (the
+# worker_bringup end state reset_sg2_sim uses, q4 = -1.5708). The second bends the
+# physical elbow to the other side despite keeping q4 < 0.
 # A right arm configuration is the reflected left arm joint vector below.
 SAME_POSE_LEFT = np.array([
-    -.033486115991477, .261113741052260, -.243845780787566,
-    -1.558516507198731, .261662620405631, -.041670508147588,
-    .232349706495362,
+    -.033486132569664, .261114328353086, -.243845357330400,
+    -1.558520173913251, .261662321681617, -.041670550233836,
+    .232350238111365,
 ])
 OPPOSITE_ELBOW_LEFT = np.array([
-    -1.394832703968667, .291274905361460, -2.992665057675578,
-    -1.371197526018215, 1.874270466403243, -1.469638042304203,
-    .953804558427514,
+    -1.394836605850244, .291273263484745, -2.992669310910029,
+    -1.371199394968071, 1.874266211877727, -1.469642212374379,
+    .953811301033093,
 ])
 RIGHT_MIRROR = np.array([1., -1., -1., 1., -1., 1., -1.])
 

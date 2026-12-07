@@ -15,6 +15,7 @@ from scipy.spatial.transform import Rotation
 
 from .home_path import plan_home_path, home_plan_summary
 from .joint_marker_real import apply_sg2_joint_rate_limit, get_sg2_joint_speed_limits
+from .vr_buttons import BRINGUP_POSE
 from utils import (
     SG2_GRIPPER_DRIVER_JOINT_NAMES, SG2_HAND_TYPES, SG2_NULL_REFERENCE_MODES,
     add_sg2_wrist_ik_coordinate_target, get_sg2_wrist_control_T,
@@ -23,9 +24,11 @@ from utils import (
 
 
 def reset_sg2_sim(env):
-    """Same bent-elbow initial pose as sim_eef_controller, plus actuator seeding."""
+    """worker_bringup end state (BRINGUP_POSE: elbows at -90 deg, head_joint1 0.69,
+    lift 0), plus actuator seeding."""
     env.reset()
-    env.forward(q=[-np.pi / 2, -np.pi / 2], joint_names=["arm_l_joint4", "arm_r_joint4"])
+    bringup = {name: value for name, value in BRINGUP_POSE.items() if not name.startswith("gripper_")}
+    env.forward(q=list(bringup.values()), joint_names=list(bringup))
     for hand in SG2_HAND_TYPES:
         set_sg2_gripper_qpos(env, hand, 0.0)
     # All retained position actuators start at the current joint position;

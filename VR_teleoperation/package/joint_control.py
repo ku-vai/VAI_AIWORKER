@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .vr_buttons import BRINGUP_POSE
 from ri_motion_v5_package.kinematics import t2prpy
 from ri_motion_v5_package.qt import EnvJointSlider, MultiRadioQtWidget
 
@@ -68,12 +69,13 @@ SG2_JOINT_COMMAND_ROWS = {
     "EEF": ["off", "on"],
 }
 
-# "init" mirrors the last step of ffw_sg2_follower_initial_positions.yaml
-# ([0,0,0,-1.57,0,0,0] per arm), which is also the elbow-bent pose the other
-# SG2 notebooks start from. Joints absent from a preset go to 0.
+# "init" is the worker_bringup end state (ffw_sg2_follower_initial_positions.yaml:
+# arms [0,0,0,-1.5708,0,0,0], grippers 0, head [0.69, 0], lift 0) -- the same
+# BRINGUP_POSE the Initial pose return and the sim reset use. Joints absent from a
+# preset go to 0 (head_joint2 is 0 in the yaml as well).
 SG2_JOINT_PRESETS = {
     "zero": {},
-    "init": {"arm_l_joint4": -0.5 * np.pi, "arm_r_joint4": -0.5 * np.pi},
+    "init": dict(BRINGUP_POSE),
 }
 
 SG2_JOINT_QPOS_PATH = PROJECT_DIR / "qpos" / "sg2_joint_qpos.json"

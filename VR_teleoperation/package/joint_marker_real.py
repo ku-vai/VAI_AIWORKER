@@ -14,7 +14,8 @@ real SG2 needs on top of the sim version is three things:
 
 The `Preset` row drops `zero` here: reaching an all-zero pose from a folded arm is
 exactly the motion `ffw_sg2_follower_initial_positions.yaml` splits into two steps
-to avoid. `init` (elbows at -90 deg) is that yaml's own end state.
+to avoid. `init` (elbows at -90 deg, head_joint1 0.69, lift 0) is that yaml's own
+end state, BRINGUP_POSE.
 """
 
 from __future__ import annotations

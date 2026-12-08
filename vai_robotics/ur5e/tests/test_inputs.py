@@ -47,6 +47,29 @@ class QuestInputTests(unittest.TestCase):
         regripped = self.sample(quest_frame(6, 1.28, 1, x=0.5))
         np.testing.assert_array_equal(regripped.translation, 0)
 
+    def test_ai_worker_profile_unmixes_selected_hand_without_changing_wrist_rotation(self):
+        from vai_robotics.ur5e.quest_calibration import PROJECT_DIR, read_profile
+
+        profile = read_profile(PROJECT_DIR / "calibration/diagnostics/v1.json", real=True)
+        for hand in ("left", "right"):
+            with self.subTest(hand=hand):
+                self.device = QuestInput("localhost", hand=hand, profile=profile)
+                self.device.receiver = Mock()
+
+                def packet(seq, grip, position):
+                    frame = quest_frame(seq, 1 + seq * .02, grip, angle=.1 if seq == 2 else 0)
+                    selected = dict(frame["hands"]["right"], position_m=list(position))
+                    frame["hands"] = {hand: selected}
+                    return self.sample(frame)
+
+                packet(0, 0, [0, 0, 0])
+                packet(1, 1, [0, 0, 0])
+                intended = np.array([.025, -.01, .012])
+                measured = np.linalg.solve(profile["matrices"][hand], intended)
+                moved = packet(2, 1, self.device.mapper.R_BQ.T @ measured)
+                np.testing.assert_allclose(moved.translation, intended, atol=1e-12)
+                np.testing.assert_allclose(moved.rotation, [0, 0, .1], atol=1e-12)
+
     def test_reference_reset_loss_and_long_receive_gap_require_release(self):
         self.sample(quest_frame(0, 1, 0))
         self.sample(quest_frame(1, 1.01, 1))

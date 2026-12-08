@@ -8,6 +8,7 @@ import numpy as np
 from .connected_preview import ConnectedPreview
 from .controllers import MAX_TICK_INTERVAL, TeleopController
 from .gesture_history import GestureHistory
+from .inputs.quest import QuestInput
 from .inputs.spacemouse import SpaceMouseInput
 from .joint_ring_input import JointRingInput
 from .real import RobotControlStopped, StaleRobotFeedback, TargetValidationExpired
@@ -210,6 +211,7 @@ class TeleopSession:
         self._validation_release_required = False
         self.tcp_hold = False
         self._hold_received_input = False
+        self.record_state = "idle"
 
     def step(self, view, started):
         """Return False when the panel closes, before sampling or sending commands."""
@@ -223,6 +225,9 @@ class TeleopSession:
         record = self.panel.take_record_request() if self.recording is not None and self.panel is not None else None
         try:
             if self._preview_paused:
+                if isinstance(self.device, QuestInput) and self.panel is not None:
+                    if isinstance(self.panel.take_quest_profile(), dict):
+                        self.panel.quest_profile_result("RTDE 피드백 복구 후 보정을 선택하세요.")
                 self._resume_preview(view, started, requests, record)
             else:
                 self._control_tick(view, started, requests, record)
@@ -247,6 +252,34 @@ class TeleopSession:
         self.gestures.observed_input(self.device)
         return sample
 
+    def _can_change_profile(self, sample):
+        if self.controller.active or self.tcp_hold or self.record_state not in ("idle", "error"):
+            return False
+        if sample is None:
+            return self.controller.dry_run
+        return not sample.enabled and sample.buttons_released
+
+    def _apply_profile(self, requests, record, sample):
+        profile = self.panel.take_quest_profile()
+        if not isinstance(profile, dict):
+            return sample
+        message = ""
+        try:
+            if (not self._can_change_profile(sample) or record is not None or requests.config_count
+                    or requests.dry_run is not None or requests.tcp_hold is not None or requests.target is not None):
+                raise ValueError("조작·녹화를 마치고 grip과 트리거를 놓은 뒤 보정을 선택하세요.")
+            if profile["matrices"] is not None and not self.simulation and profile["origin"] != "quest":
+                raise ValueError("실기 세션에는 Quest로 수집한 보정이 필요합니다.")
+            path, profile_id = profile["path"], profile["profile_id"]
+            self.device.mapper.set_intent_profile(profile["matrices"], profile_id)
+            self.device.require_fresh_release()
+            self.gestures.emit(f"Quest 작업자 보정 · {path or '미적용'} · ID {profile_id or 'identity'}")
+            sample = None
+        except (ValueError, KeyError, TypeError) as error:
+            message = str(error)
+        self.panel.quest_profile_result(message)
+        return sample
+
     def _report_gesture(self, operator_state):
         source = "Clutch"
         if self.tcp_hold:
@@ -268,6 +301,8 @@ class TeleopSession:
             self._end_tcp_hold("Panel requested a run mode or control setting")
         # A return to preview takes priority over polling USB or network input.
         sample = None if run_switch and requests.dry_run else self._read_input()
+        if isinstance(self.device, QuestInput) and self.panel is not None:
+            sample = self._apply_profile(requests, request, sample)
         if run_switch:
             sample = self._switch_run_mode(requests.dry_run, sample)
 
@@ -340,6 +375,7 @@ class TeleopSession:
         if self.recording is None:
             return None
         status = self.recording.update(request, self.controller, self.gripper, observation, started)
+        self.record_state = status["state"]
         if request is not None:
             self.panel.recording_result(status)
         return status
@@ -570,6 +606,8 @@ class TeleopSession:
         if self.panel is not None:
             gripper_text = self.gripper.status(self.device, width, arm.dry_run)
             feedback = self.connected_preview.panel_status() if self.connected_preview else {}
+            if isinstance(self.device, QuestInput):
+                feedback["can_change_profile"] = self._can_change_profile(sample)
             self.panel.refresh(dry_run=arm.dry_run, clutch=clutch, operator_state=state,
                                measured=arm.measured, target=arm.target, measured_joints=arm.measured_joints,
                                target_joints=arm.joint_target, message=self.message,

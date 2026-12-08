@@ -331,13 +331,14 @@ class ControllerMapper:
         yaw_rotation = np.column_stack((np.cross(y_axis, z_axis), y_axis, z_axis))
         self._R_BQ = FACING_R_BQ @ yaw_rotation.T
 
-    def update(self, frame, eef_T_by_hand, enabled, now=None):
+    def update(self, frame, eef_T_by_hand, enabled, now=None, *, independent_triggers=False):
         """Return targets for active hands only; never move or solve a robot.
 
         Call as often as desired with the latest frame. Grip release returns no
         target for that arm, allowing the caller to hold its current joints.
         Fault recovery needs a newer valid sample with both grips released;
         pressing again anchors against the EEF poses supplied on that call.
+        With independent_triggers, released hands also report their validated triggers.
         """
         self._now = time.monotonic() if now is None else _number(now, "invalid_now")
         self._mapping_stages = {}
@@ -362,13 +363,14 @@ class ControllerMapper:
                 except (TypeError, ValueError, OverflowError) as exc:
                     return self._hold(str(exc))
             self._needs_release = False
-            return self._result("READY", "ready")
 
         targets, triggers, clamped = {}, {}, []
         for hand in self.hands:
             data = hands[hand]
             if data["grip"] < self.grip_threshold:
                 self._anchors.pop(hand, None)
+                if independent_triggers:
+                    triggers[hand] = data["trigger"]
                 continue
             if hand in self._anchors and fresh and previous is not None:
                 old = previous["hands"][hand]

@@ -24,6 +24,16 @@ python -m vai_robotics.ur5e.teleop --backend real --input quest --quest-host "$Q
 python -m vai_robotics.ur5e.teleop --backend real --input spacemouse --robot-ip "$ROBOT_IP"
 ```
 
+### Quest 작업자 보정
+
+1. 시뮬레이션 또는 실기 노트북에서 `DEVICE = 'quest'`와 `QUEST_HOST`를 설정한다. **Quest 작업자 보정** 셀에서 `CALIBRATE_QUEST = True`, `QUEST_PROFILE = None`으로 실행하면 UR5e에 연결하기 전에 AI Worker 수집 창이 열린다. CLI에서는 Quest 실행 명령에 `--calibrate-quest`를 추가한다.
+2. Quest Browser에서 표시된 주소를 열고 XR을 시작한다. 로봇을 바라보고 양손 컨트롤러의 grip을 놓는다. **전진·왼쪽·상승·오른쪽** 각 방향으로 양손을 함께 움직였다가 돌아온다. 방향마다 **선택 동작 5회 수집**을 누른다. 회차마다 3초 준비하고 6초간 기록한다. [AI Worker 수집 안내](../../VR_teleoperation/docs/CALIBRATION.md)
+3. 이름을 입력하고 **저장·보정 계산 후 종료**를 누른다. 20회 수집과 행렬 계산을 마치면 텔레옵이 열리고 선택한 `HAND`의 위치 보정이 적용된다. 손목 회전은 기존 회전 매핑을 사용한다.
+
+다음 실행에서는 `CALIBRATE_QUEST = False`로 두고 **Input Device → 작업자 보정**에서 저장한 파일명을 선택한다. 목록에는 AI Worker와 공유하는 `VR_teleoperation/calibration/profiles/`와 `calibration/diagnostics/`의 프로필이 표시된다. 시작부터 같은 프로필을 쓰려면 `QUEST_PROFILE` 또는 CLI의 `--quest-profile`에 해당 JSON 경로를 지정한다. 기본값은 **보정 미적용**이다.
+
+DRY RUN 대기 중에는 헤드셋 연결 전에도 선택할 수 있다. SIM RUN과 REAL RUN에서는 선택한 손이 추적되고 grip과 트리거를 놓은 상태에서 변경한다. 녹화 중에는 보정을 고정한다. 패널에 적용 중인 파일명과 ID가 표시되면 grip을 놓았다 다시 잡아 조작한다.
+
 ### 조작 패널
 
 데스크톱에서 teleop을 실행하면 설정 패널이 함께 열린다. 상단에는 Clutch와 제어 루프의 현재 상태가 표시된다. **조작 준비 완료**에서 Clutch를 누르면 현재 실행 모드에 따라 **미리보기 조작 중**, **시뮬레이션 조작 중**, **실기 조작 중**으로 바뀐다. 상태 데이터가 끊기면 **상태 수신 대기**가 표시된다.

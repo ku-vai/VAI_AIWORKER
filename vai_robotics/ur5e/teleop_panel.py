@@ -81,7 +81,7 @@ class TeleopPanel:
     _display_sent_at = None
 
     def __init__(self, *, simulation, device_name, dry_run, robot_ip=None, open_width_mm=None,
-                 command_mode="eef-delta", control_law="position", joint_rings=False):
+                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_profile=None):
         from .rg2 import DEFAULT_OPEN_WIDTH_MM, normalize_open_width_mm
 
         if open_width_mm is None:
@@ -96,6 +96,7 @@ class TeleopPanel:
             command_mode=command_mode,
             control_law=control_law,
             joint_rings=joint_rings,
+            quest_profile=quest_profile,
         )
         self._messages = _incoming(self._process.stdout)
         self._open = True
@@ -147,6 +148,8 @@ class TeleopPanel:
             for name in _CONFIG_REQUESTS:
                 if name in event:
                     self._requests[name] = event[name]
+            if isinstance(event.get("quest_profile"), dict):
+                self._requests["quest_profile"] = event["quest_profile"]
             if "target" in event:
                 self._target_event = event["target"]
             if "tcp_hold" in event:
@@ -222,6 +225,9 @@ class TeleopPanel:
     def take_impedance_gains(self):
         return self._requests.pop("impedance_gains", None)
 
+    def take_quest_profile(self):
+        return self._requests.pop("quest_profile", None)
+
     def take_record_request(self):
         request, self._record_request = self._record_request, None
         return request
@@ -250,7 +256,7 @@ class TeleopPanel:
 
     def refresh(self, *, dry_run, clutch, measured, target, message="", gripper="",
                 measured_joints=None, target_joints=None, operator_state="waiting-input", recording=None,
-                speed_comparison=None, tool_payload=None, tcp_hold=False, last_hold=""):
+                speed_comparison=None, tool_payload=None, tcp_hold=False, last_hold="", can_change_profile=False):
         self._dry_run = dry_run
         self._tcp_hold_active = tcp_hold
         now = time.monotonic()
@@ -258,6 +264,7 @@ class TeleopPanel:
             return
         # At most one small display frame can be outstanding, even if Qt stalls.
         state = dict(dry_run=dry_run, clutch=clutch, operator_state=operator_state, measured=_display_pose(measured),
+                     can_change_profile=can_change_profile,
                      tcp_hold=tcp_hold, tcp_hold_seen_at=self._tcp_hold_seen_at,
                      target=_display_pose(target), message=message[:256], gripper=gripper[:256],
                      last_hold=last_hold if len(last_hold) <= 512 else last_hold[:511] + "…",
@@ -301,6 +308,9 @@ class TeleopPanel:
 
     def recording_result(self, recording):
         self._send_result("recording_result", recording=recording)
+
+    def quest_profile_result(self, message):
+        self._send_result("quest_profile_result", message)
 
     def _send_result(self, key, message=None, **state):
         """Acknowledge an operator request independently of the telemetry frame rate."""
@@ -348,6 +358,7 @@ class _WindowConnection:
             "control_law_result": window.control_law_result,
             "impedance_gains_result": window.impedance_gains_result,
             "recording_result": window.recording_result,
+            "quest_profile_result": window.quest_profile_result,
         }
         self.previous_scale = window.scale
         self.previous_width = window.open_width_mm

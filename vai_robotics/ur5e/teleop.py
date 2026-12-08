@@ -7,6 +7,7 @@ import sys
 import time
 
 from .controllers import COMMAND_MODES, CONTROL_LAWS, HZ, TeleopController
+from .inputs.quest import QuestInput
 from .rg2 import DEFAULT_GRIP_FORCE_N
 from .teleop_events import teleop_event_log
 from .teleop_session import TeleopSession, clutch_text, operator_state
@@ -19,6 +20,8 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
     with teleop_event_log() as record:
         started = (f"Session started · {run_mode} · backend={'sim' if sim else 'real'} · "
                    f"input={type(device).__name__} · {command_mode} · {control_law}")
+        if isinstance(device, QuestInput):
+            started += f" · {device.hand} · Quest profile {device.mapper.intent_profile_id or 'identity'}"
         record(started)
         print(started, flush=True)
         try:
@@ -67,6 +70,10 @@ def _argument_parser():
     parser.add_argument("--control-law", choices=CONTROL_LAWS, default="position")
     parser.add_argument("--quest-host", help="operator PC LAN address reachable from the Quest")
     parser.add_argument("--quest-port", type=int, default=8443)
+    calibration = parser.add_mutually_exclusive_group()
+    calibration.add_argument("--calibrate-quest", action="store_true",
+                             help="collect an AI Worker operator profile before starting teleoperation")
+    calibration.add_argument("--quest-profile", metavar="JSON", help="start with a saved AI Worker operator profile")
     parser.add_argument("--hand", choices=("left", "right"), default="right")
     parser.add_argument("--button", type=int, default=1, help="SpaceMouse clutch button index (default 1)")
     parser.add_argument("--robot-ip", help="UR controller address for the real backend")
@@ -99,6 +106,10 @@ def _parse_args(argv):
         parser.error("--gripper-force-n must be between 3 and 40 N")
     if args.input == "quest" and not args.quest_host:
         parser.error("--input quest requires --quest-host")
+    if (args.calibrate_quest or args.quest_profile is not None) and args.input != "quest":
+        parser.error("Quest calibration requires --input quest")
+    if args.calibrate_quest and args.quest_host in ("0.0.0.0", "::", "[::]"):
+        parser.error("--quest-host must be the operator PC's LAN address")
     if args.backend == "sim" and args.enable_motion:
         parser.error("--enable-motion applies only to --backend real")
     if args.backend == "real" and args.headless:
@@ -107,6 +118,8 @@ def _parse_args(argv):
         parser.error("Invalid button index or Quest port")
 
     has_display = sys.platform != "linux" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if args.calibrate_quest and not has_display:
+        parser.error("Quest calibration capture requires a desktop display")
     args.show_panel = has_display and not args.no_panel and not args.headless
     if args.command_mode.endswith("-absolute") and args.control_law != "admittance" and not args.show_panel:
         parser.error("Absolute teleoperation requires the target panel. "
@@ -127,22 +140,23 @@ def _parse_args(argv):
     return args
 
 
-def _make_panel(args, dry_run):
+def _make_panel(args, dry_run, profile=None):
     from .teleop_panel import TeleopPanel
 
     device_name = f"Quest 3 · {args.hand}" if args.input == "quest" else f"SpaceMouse · 버튼 {args.button}"
     return TeleopPanel(
         simulation=args.backend == "sim", device_name=device_name, dry_run=dry_run,
+        quest_profile=profile,
         robot_ip=args.robot_ip, command_mode=args.command_mode, control_law=args.control_law,
         joint_rings=args.input == "spacemouse",
     )
 
 
-def _make_input(args):
-    from .inputs import QuestInput, SpaceMouseInput
+def _make_input(args, profile=None):
+    from .inputs import SpaceMouseInput
 
     if args.input == "quest":
-        return QuestInput(host=args.quest_host, port=args.quest_port, hand=args.hand)
+        return QuestInput(host=args.quest_host, port=args.quest_port, hand=args.hand, profile=profile)
     # The panel can switch to TCP hold or joint rings even without a HID device.
     panel_input = args.show_panel and not args.enable_motion
     return SpaceMouseInput(button=args.button, wait_for_device=args.show_panel, allow_mouse_only=panel_input)
@@ -168,8 +182,16 @@ def main(argv=None):
     simulation = args.backend == "sim"
     dry_run = args.dry_run or (not simulation and not args.enable_motion)
 
+    profile = None
+    if args.input == "quest":
+        from .quest_calibration import capture_profile, read_profile
+
+        path = capture_profile(args.quest_host, args.quest_port) if args.calibrate_quest else args.quest_profile
+        profile = read_profile(path, real=not simulation)
+        print(f"Quest 작업자 보정 · {profile['path'] or '미적용'} · ID {profile['profile_id'] or 'identity'}", flush=True)
+
     with ExitStack() as stack:
-        panel = _make_panel(args, dry_run) if args.show_panel else None
+        panel = _make_panel(args, dry_run, profile) if args.show_panel else None
         recording = None
         if panel is not None:
             from .demonstrations import DemonstrationRecording
@@ -181,7 +203,7 @@ def main(argv=None):
                                                task=args.record_task or "UR5e teleoperation", cameras=cameras,
                                                max_seconds=args.record_max_seconds or 120)
             stack.callback(recording.close)
-        device = _make_input(args)
+        device = _make_input(args, profile)
         backend = _make_backend(args)
         stack.enter_context(device)
         gripper = None

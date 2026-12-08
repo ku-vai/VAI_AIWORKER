@@ -77,7 +77,8 @@ def _check_save_paths(paths):
         raise FileExistsError('같은 날짜·이름의 calibration이 있습니다. 다른 이름을 입력하세요.')
 
 
-def run_intent_capture(project_dir, host, port=8443, prepare_s=3., capture_s=6., max_wrist_rotation_deg=30., resume_path=None):
+def run_intent_capture(project_dir, host, port=8443, prepare_s=3., capture_s=6., max_wrist_rotation_deg=30.,
+                       resume_path=None, *, cert_dir=None):
     """Five repeats of the selected label, 3s preparation before every repeat.
 
     Keep wrists facing the same way; rest at the beginning/end for >=0.3s.
@@ -168,7 +169,7 @@ def run_intent_capture(project_dir, host, port=8443, prepare_s=3., capture_s=6.,
     server = None
     phase, deadline, selected = 'IDLE', 0., None
     try:
-        cert, key = create_self_signed_certificate(root / '.cache/fixed_quest/tls', host)
+        cert, key = create_self_signed_certificate(cert_dir or root / '.cache/fixed_quest/tls', host)
         server = QuestControllerServer(host='0.0.0.0', port=port, certfile=cert, keyfile=key).start()
         print('Quest Browser: https://%s:%d/' % (host, server.port))
         print('제어창에서 Calibration 이름을 입력한 뒤 저장하세요. 형식: YYMMDD_이름')
@@ -277,7 +278,7 @@ def run_intent_capture(project_dir, host, port=8443, prepare_s=3., capture_s=6.,
     print('보정 결과:', profile['reason'], '|', destination)
     print(fit_summary_text(profile))
     if profile['fit_success']:
-        print('MuJoCo 커맨드 센터의 작업자 보정 목록에서 파일명을 선택하세요.')
+        print('작업자 보정 목록에서 저장한 프로필을 다시 선택할 수 있습니다.')
     else:
         print('보정 행렬 미완료: 수집 횟수와 계산 결과를 확인하세요. docs/CALIBRATION.md')
     return {'capture_path': output, 'profile_path': destination, 'profile': profile}

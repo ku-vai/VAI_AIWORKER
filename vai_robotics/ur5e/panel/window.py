@@ -53,7 +53,7 @@ class PanelWindow:
     """Show the active configuration until the control loop confirms a request."""
 
     def __init__(self, *, simulation, device_name, dry_run, open_width_mm, robot_ip=None,
-                 command_mode="eef-delta", control_law="position", joint_rings=False):
+                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_profile=None):
         self.app = _panel_application()
         self._simulation = simulation
         self._joint_rings = joint_rings
@@ -63,6 +63,8 @@ class PanelWindow:
         self._control_law = control_law
         self._pending_switch = None
         self._switch_request = {}
+        self.profile_picker = None
+        self._initial_profile = quest_profile
         self._last_measured = None
         self._target_event = None
         self._tcp_hold_pending_at = None
@@ -182,6 +184,8 @@ class PanelWindow:
 
     def _clear_operator_state(self):
         self._operator_state = None
+        if self.profile_picker is not None:
+            self.profile_picker.set_available(False)
         self._enable_target_controls()
         self._update_state_header()
 
@@ -224,6 +228,10 @@ class PanelWindow:
         self._add_scale_control(grid, row=4)
         self._add_open_width_control(grid, row=5, width_mm=open_width_mm)
         layout.addLayout(grid)
+        if self._initial_profile is not None:
+            from .quest_profile import QuestProfilePicker
+
+            self.profile_picker = QuestProfilePicker(layout, self._initial_profile, simulation=self._simulation)
         self.visual_mount = VisualMountEditor(layout, simulation=self._simulation, robot_ip=self._robot_ip)
         self.visual_mount.toggle.toggled.connect(lambda expanded: self._fit_window(shrink=not expanded))
 
@@ -650,6 +658,10 @@ class PanelWindow:
     def take_operator_events(self):
         """Consume edits for one IPC frame. A configuration change supersedes a target."""
         events, self._switch_request = self._switch_request, {}
+        if self.profile_picker is not None:
+            profile = self.profile_picker.take_request()
+            if profile is not None:
+                events["quest_profile"] = profile
         target = self.take_target_event()
         if not events and target is not None:
             events["target"] = target
@@ -665,6 +677,10 @@ class PanelWindow:
     def recording_result(self, *, recording):
         self._update_recording(recording, acknowledged=True)
 
+    def quest_profile_result(self, *, message):
+        if self.profile_picker is not None:
+            self.profile_picker.finish(message)
+
     def _update_recording(self, recording, *, acknowledged=False):
         section = self.recording.section
         previous_height = section.heightForWidth(section.width()) if section.isVisible() else 0
@@ -674,8 +690,11 @@ class PanelWindow:
 
     def refresh(self, *, dry_run, clutch, measured, target, message="", gripper="",
                 measured_joints=None, target_joints=None, operator_state="waiting-input", recording=None,
-                speed_comparison=None, tool_payload=None, tcp_hold=False, tcp_hold_seen_at=None, last_hold=""):
+                speed_comparison=None, tool_payload=None, tcp_hold=False, tcp_hold_seen_at=None, last_hold="",
+                can_change_profile=False):
         self._feedback_timer.start()
+        if self.profile_picker is not None:
+            self.profile_picker.set_available(can_change_profile and self._pending_switch is None)
         self._show_last_hold(last_hold)
         if self.speed_comparison is not None:
             was_hidden = self.speed_comparison.section.isHidden()

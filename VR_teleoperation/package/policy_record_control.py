@@ -43,9 +43,16 @@ opened (e.g. no display), in which case Ctrl-C is the only control.
 """
 from __future__ import annotations
 
+import gc
 import time
 
 CAMERA_ORDER = ("head", "wrist_left", "wrist_right")
+# A single ~0.2 s loop stall (seen as one 0.21 s tick gap right before every
+# "lease lost" FAULT in /tmp/policy_ticks.jsonl) outlives the worker's 200 ms
+# command lease. These faults come from loop timing, not from the robot or a guard,
+# so they end only the running episode and the session stays open. Anything else
+# still stops the whole session.
+TRANSIENT_FAULT_REASONS = ("lease lost",)
 # Per-camera tile. Big enough to actually judge what the policy is looking at
 # from across the desk; pass view_scale to run_policy_with_keyboard_recording()
 # to grow/shrink the whole window.
@@ -215,7 +222,9 @@ def run_policy_with_keyboard_recording(deploy, recorder, duration_s=None, status
     `recorder` (episode_recorder.VREpisodeRecorder) must already point at the
     same robot_ip as `deploy`. Always releases both sessions on the way out
     (FAULT, idle timeout, 'q'/Esc, or Ctrl-C) -- an episode still being
-    recorded when the loop exits is saved, not dropped.
+    recorded when the loop exits is saved, not dropped. A command-lease FAULT
+    (TRANSIENT_FAULT_REASONS) outside an Initial-pose return only stops and
+    saves the running episode; the session stays open for the next 'x'.
 
     duration_s is an IDLE timeout: the countdown restarts on every keypress and
     never runs while an episode is recording, so it cannot cut a rollout short.
@@ -231,6 +240,14 @@ def run_policy_with_keyboard_recording(deploy, recorder, duration_s=None, status
 
     quit_requested = home_requested = False
     deploy.start()
+    # Full (gen2) collections over the torch/MuJoCo/dataset object graph can pause the
+    # whole interpreter for ~0.2 s, enough to let the command lease expire. Freeze what
+    # exists after warmup so it is never rescanned, and run no collector at all while
+    # an episode drives the robot; collect between episodes instead, where the robot
+    # is holding anyway.
+    gc.collect()
+    gc.freeze()
+    gc_paused = False
     recorder.start_thread()
     try:
         t_next = time.monotonic()
@@ -291,8 +308,27 @@ def run_policy_with_keyboard_recording(deploy, recorder, duration_s=None, status
                 idle_deadline = None if duration_s is None else time.monotonic() + duration_s
 
             if result["state"] == "FAULT":
-                print("[policy] FAULT:", result["reason"])
-                break
+                reason = result["reason"] or ""
+                if (not any(r in reason for r in TRANSIENT_FAULT_REASONS)
+                        or deploy.real.planner.homing or deploy.real.home_pending):
+                    print("[policy] FAULT:", reason)
+                    break
+                # The next step(enabled=False) clears the latch and releases the session,
+                # and the next 'x' re-arms at the measured pose, as after a normal stop.
+                print("[policy] FAULT (loop stall, session kept): %s -- episode stopped; "
+                      "x=new episode, y=reject the saved one" % reason)
+                if recorder.recording:
+                    recorder.stop()
+
+            # Polled every tick rather than hooked to 'x', so the recorder's own max_sec
+            # stop, 'y' discards and 'a' all re-enable the collector too.
+            if recorder.recording and not gc_paused:
+                gc.disable()
+                gc_paused = True
+            elif not recorder.recording and gc_paused:
+                gc.enable()
+                gc.collect()
+                gc_paused = False
 
             t_next += deploy.dt
             sleep_for = t_next - time.monotonic()
@@ -303,6 +339,8 @@ def run_policy_with_keyboard_recording(deploy, recorder, duration_s=None, status
     except KeyboardInterrupt:
         print("[record] interrupted")
     finally:
+        gc.enable()
+        gc.unfreeze()
         # recorder.close() is what finalizes the LeRobot dataset (writes the parquet
         # footers). If an earlier cleanup step raises, skipping it leaves the dataset
         # unreadable -- and the NEXT run then refuses to start on that directory

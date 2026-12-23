@@ -5,7 +5,9 @@ stubs, and the status window is disabled (headless), so these tests cover the
 control flow only -- which key does what, and what happens on the way out.
 """
 from pathlib import Path
+import gc
 import runpy
+import types
 import unittest
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -150,6 +152,46 @@ class KeyboardRecordingLoopTest(unittest.TestCase):
         deploy, recorder, _ = self.run_loop([None] * 5, deploy=deploy)
         self.assertEqual(deploy.steps, 1, "a FAULT must stop the loop immediately")
         self.assertTrue(recorder.closed)
+
+    def _lease_fault_deploy(self, homing=False):
+        """FAULTs with the loop-stall lease reason on its second tick only."""
+        deploy = StubDeploy(state="POLICY")
+        deploy.real = types.SimpleNamespace(planner=types.SimpleNamespace(homing=homing),
+                                            home_pending=False)
+        step = deploy.step
+
+        def step_with_fault(now=None, action=None, enabled=True):
+            result = step(now, action, enabled)
+            if deploy.steps == 2:
+                result.update(state="FAULT", reason="robot command lease lost; control OFF")
+            return result
+
+        deploy.step = step_with_fault
+        return deploy
+
+    def test_lease_fault_ends_only_the_episode(self):
+        deploy, recorder, _ = self.run_loop(["x", None, None, "q"], deploy=self._lease_fault_deploy())
+        self.assertEqual(recorder.stopped, 1, "the running episode is stopped and saved")
+        self.assertEqual(deploy.steps, 4, "the session keeps ticking after a lease FAULT")
+        self.assertEqual(deploy.enabled_log[2], False, "the tick after the FAULT releases the session")
+
+    def test_lease_fault_during_initial_pose_return_still_breaks(self):
+        deploy, _, _ = self.run_loop([None] * 5, deploy=self._lease_fault_deploy(homing=True))
+        self.assertEqual(deploy.steps, 2)
+
+    def test_gc_is_paused_only_while_recording(self):
+        seen = []
+        deploy = StubDeploy()
+        step = deploy.step
+
+        def step_and_sample(now=None, action=None, enabled=True):
+            seen.append(gc.isenabled())
+            return step(now, action, enabled)
+
+        deploy.step = step_and_sample
+        self.run_loop(["x", None, "x", None, "q"], deploy=deploy)
+        self.assertEqual(seen, [True, False, False, True, True])
+        self.assertTrue(gc.isenabled(), "the collector is restored on the way out")
 
     def test_recorder_is_finalized_even_when_another_cleanup_step_raises(self):
         """The bug that left eval_ datasets unreadable: recorder.close() writes the

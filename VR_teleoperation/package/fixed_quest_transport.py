@@ -313,10 +313,11 @@ def sample_control_inputs(server, receiver, *, simulated=False):
 class SG2RobotCommandPublisher:
     """Explicitly enabled JSON PUB; send success only means local socket acceptance."""
 
-    def __init__(self, enabled=False, port=5561, bind_ip="*"):
+    def __init__(self, enabled=False, port=5561, bind_ip="*", *, track_subscriptions=False):
         if type(enabled) is not bool or type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("invalid_command_transport_configuration")
         self.enabled, self.port, self.bind_ip = enabled, port, bind_ip
+        self.track_subscriptions = track_subscriptions
         self._context, self._socket = None, None
         self.endpoint = None
         if enabled:
@@ -327,7 +328,9 @@ class SG2RobotCommandPublisher:
             return self
         self._context = zmq.Context()
         try:
-            self._socket = self._context.socket(zmq.PUB)
+            self._socket = self._context.socket(zmq.XPUB if self.track_subscriptions else zmq.PUB)
+            if self.track_subscriptions:
+                self._socket.setsockopt(zmq.XPUB_VERBOSE, 1)
             self._socket.setsockopt(zmq.LINGER, 0)
             self._socket.setsockopt(zmq.SNDHWM, 1)
             if self.port == 0:
@@ -339,6 +342,19 @@ class SG2RobotCommandPublisher:
             self.close()
             raise
         return self
+
+    def subscription_ready(self, peer_ip=None):
+        """Poll XPUB for the bridge's all-topic SUB. This never sends a command."""
+        if not self.track_subscriptions or self._socket is None:
+            raise RuntimeError("Command subscription tracking is not enabled")
+        for _ in range(32):
+            try:
+                event = self._socket.recv(flags=zmq.NOBLOCK, copy=False)
+            except zmq.Again:
+                break
+            if bytes(event) == b"\x01" and (peer_ip is None or event.get("Peer-Address") == peer_ip):
+                return True
+        return False
 
     def send(self, payload):
         if not self.enabled:

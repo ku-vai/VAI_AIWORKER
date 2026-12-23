@@ -265,7 +265,10 @@ class SG2JointCommandClient:
             if owner not in (None, self.session_id):
                 return self._fail("another controller owns the robot; release it before enabling")
             if rising:
-                self.publisher = self.publisher_factory()
+                # An explicitly prepared publisher may already have a connected
+                # subscriber. Do not drop that transport when starting the lease.
+                if self.publisher is None:
+                    self.publisher = self.publisher_factory()
                 self.session_id = str(uuid.uuid4())
                 self.sequence = 0
                 self.arm_started = now

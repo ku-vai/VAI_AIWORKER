@@ -25,7 +25,7 @@ class ExperimentTest(unittest.TestCase):
 
     def test_the_file_is_complete_and_can_be_recorded(self):
         experiment = Experiment.load()
-        self.assertEqual((experiment.predictions, experiment.steps_per_prediction), (75, 8))
+        self.assertEqual((experiment.predictions, experiment.steps_per_prediction), (100, 8))
         json.dumps(experiment.record(), allow_nan=False)
         self.assertIsNone(self.load("reach_mm = inf", "reach_mm = inf").record()["reach_mm"])
         self.assertIsNone(self.load("wrist_exposure_ms = 33", 'wrist_exposure_ms = "auto"').wrist_exposure_ms)

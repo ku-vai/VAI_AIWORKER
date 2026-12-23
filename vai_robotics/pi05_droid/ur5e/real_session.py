@@ -31,7 +31,6 @@ _CAMERA_TIMEOUT_S = 1.
 _CAMERA_REOPEN_S = 2.     # without images while the arm is idle, before the cameras are opened again
 _INFERENCE_TIMEOUT_S = 3.
 _GRIPPER_START_S = 1.      # Taking control of the arm can hold up the gripper's readings for a moment.
-_SETTLE_S = 1.            # longest wait for the arm to reach the last target before observing
 _FEED_HZ = 15
 _IDLE = "idle"
 _RUN_PHASES = "observing", "predicting", "executing"
@@ -282,7 +281,7 @@ class RealSession:
             self._halt(f"Cannot start. {exc}")
 
     def _enter(self, phase):
-        self._phase, self._since, self._settled = phase, time.monotonic(), None
+        self._phase, self._since = phase, time.monotonic()
 
     def _start_run(self, task):
         xyz, rotation = self._arm.pose()
@@ -312,19 +311,13 @@ class RealSession:
 
     def _observing(self, now, pose, joints, width):
         self._move(now)
-        if self._settled is None:
-            distance = np.linalg.norm(self._target[0] - pose[0])
-            angle = (self._target[1] * pose[1].inv()).magnitude()
-            if (distance > .002 or angle > .01) and now - self._since < _SETTLE_S:
-                return
-            self._settled = now
         if width is None:
             if self._index == 0 and now - self._since < _GRIPPER_START_S:
                 return  # The arm has not moved yet.
             raise RuntimeError(f"Missing RG2 feedback. {self._gripper.status}")
         requested, images = self._camera
-        if self._camera_error or requested is None or requested < self._settled:
-            if now - self._settled > _CAMERA_TIMEOUT_S:
+        if self._camera_error or requested is None or requested < self._since:
+            if now - self._since > _CAMERA_TIMEOUT_S:
                 raise RuntimeError(f"No new camera images. {self._camera_error}")
             return
         self._index += 1

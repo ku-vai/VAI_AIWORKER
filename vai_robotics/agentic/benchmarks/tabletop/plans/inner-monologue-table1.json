@@ -1,0 +1,118 @@
+{
+  "variants": [
+    {
+      "preset": "inner-monologue",
+      "settings": {}
+    },
+    {
+      "preset": "inner-monologue",
+      "settings": {
+        "feedback": "objects"
+      }
+    },
+    {
+      "preset": "inner-monologue",
+      "settings": {
+        "feedback": "success"
+      }
+    }
+  ],
+  "models": [
+    "gpt-6.3-astra"
+  ],
+  "seed_count": 50,
+  "repeats": 1,
+  "agentic_turns": null,
+  "format": "agentic.tabletop/1",
+  "task_revision": "google-tabletop-local-v2",
+  "total": 1200,
+  "seed": 0,
+  "tasks": [
+    "pick-place",
+    "stack",
+    "all-at",
+    "all-in",
+    "corners",
+    "matching",
+    "mismatched",
+    "stack-at"
+  ],
+  "instruction": "Put the green block in the yellow bowl.",
+  "resolved": [
+    {
+      "preset": "inner-monologue",
+      "parameters": {
+        "feedback": "scene",
+        "max_decisions": 15,
+        "few_shot": true,
+        "generation": "structured",
+        "threshold_mm": 40,
+        "place_noise_mm": 20,
+        "skill": "transporter",
+        "rgb_noise": 3,
+        "depth_noise_mm": 3,
+        "heatmap_noise": 2.5,
+        "motion": "saycan",
+        "suffix": ""
+      },
+      "id": "3a90309f7f41",
+      "revision": 3,
+      "limits": {
+        "steps": 100,
+        "turns": 300
+      },
+      "source_revision": "arxiv:2207.05608v1 sha256:ecf30268add2af672291ad65b53c9fd87801f6490b0af195b12db1dedee0f2b9",
+      "scoring": {}
+    },
+    {
+      "preset": "inner-monologue",
+      "parameters": {
+        "feedback": "objects",
+        "max_decisions": 15,
+        "few_shot": true,
+        "generation": "structured",
+        "threshold_mm": 40,
+        "place_noise_mm": 20,
+        "skill": "transporter",
+        "rgb_noise": 3,
+        "depth_noise_mm": 3,
+        "heatmap_noise": 2.5,
+        "motion": "saycan",
+        "suffix": ""
+      },
+      "id": "2b6ca7e49824",
+      "revision": 3,
+      "limits": {
+        "steps": 100,
+        "turns": 300
+      },
+      "source_revision": "arxiv:2207.05608v1 sha256:ecf30268add2af672291ad65b53c9fd87801f6490b0af195b12db1dedee0f2b9",
+      "scoring": {}
+    },
+    {
+      "preset": "inner-monologue",
+      "parameters": {
+        "feedback": "success",
+        "max_decisions": 15,
+        "few_shot": true,
+        "generation": "structured",
+        "threshold_mm": 40,
+        "place_noise_mm": 20,
+        "skill": "transporter",
+        "rgb_noise": 3,
+        "depth_noise_mm": 3,
+        "heatmap_noise": 2.5,
+        "motion": "saycan",
+        "suffix": ""
+      },
+      "id": "773785476e57",
+      "revision": 3,
+      "limits": {
+        "steps": 100,
+        "turns": 300
+      },
+      "source_revision": "arxiv:2207.05608v1 sha256:ecf30268add2af672291ad65b53c9fd87801f6490b0af195b12db1dedee0f2b9",
+      "scoring": {}
+    }
+  ]
+}

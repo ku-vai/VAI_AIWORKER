@@ -1,0 +1,3 @@
+# Local UR5e web dashboard for the MuJoCo 3.6 notebook environment.
+viser==1.0.26
+mjviser==0.0.9

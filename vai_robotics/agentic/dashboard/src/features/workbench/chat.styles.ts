@@ -1,0 +1,37 @@
+import { css } from '@emotion/react'
+export const chatPanel = css({
+  position: 'relative',
+  '& > [hidden]': { display: 'none' },
+  display: 'flex',
+  flexDirection: 'column',
+  minWidth: 0,
+  overflow: 'hidden',
+  '& header': { borderBottom: '1px solid var(--line)', padding: '19px 20px', gap: 8, flexWrap: 'wrap' },
+  '& header .lucide': { color: 'var(--violet)' },
+  '& .scroll-chat': {
+    flex: '1 1 0',
+    height: 0,
+    minHeight: 0,
+    overscrollBehavior: 'contain',
+    overflowY: 'auto',
+    padding: '20px 16px 24px 20px',
+    scrollbarGutter: 'stable',
+  },
+  '& .episode + .episode, & .episode + .thread': { marginTop: 24 },
+  '& .episode > .badge': { marginTop: 10 },
+  '& .thinking': { marginTop: 15, paddingLeft: 4, color: 'var(--gray)', fontSize: 13 },
+  '& .latest': {
+    position: 'absolute',
+    bottom: 16,
+    left: '50%',
+    transform: 'translateX(-50%)',
+    borderRadius: 24,
+    fontSize: 12,
+    boxShadow: '0 2px 12px #26214322',
+  },
+  '@media (max-width:800px)': {
+    height: 'max(420px, 78dvh)',
+    '& header': { padding: '13px 16px' },
+    '& .scroll-chat': { padding: '14px 12px 18px 16px' },
+  },
+})

@@ -5,6 +5,22 @@
 - [로봇 worker 업데이트](VR_teleoperation/docs/WORKER_SETUP.md): Base JSON 지원에 필요한 파일과 실행 명령
 - [macOS 환경 복원](environments/README.md)
 
+## Agentic · FFW-SG2 로봇 실험
+
+[Agentic 설치 및 실기 연결 안내](vai_robotics/agentic/README.md) · [대시보드 개발](vai_robotics/agentic/dashboard/README.md)
+
+저장소 루트에서 Python 3.12 환경과 Node.js 22.12 이상을 사용한다. 처음 설치할 때 아래 명령으로 대시보드를 빌드한다.
+
+```bash
+conda activate ri_motion_v5_py312
+python -m pip install -r vai_robotics/agentic/requirements.txt
+npm --prefix vai_robotics/agentic/dashboard ci
+npm --prefix vai_robotics/agentic/dashboard run build
+python -m vai_robotics.agentic
+```
+
+이후에는 `python -m vai_robotics.agentic`으로 시작한다. [실험실](http://127.0.0.1:8767/)에서는 MuJoCo의 티셔츠 장면을 보며 한 모델에 지시하고, [비교 실험](http://127.0.0.1:8767/#batch)에서는 Direct·Agentic·Apple AMP1을 같은 초기 상태에서 실행한다. 실행 기록에 모델 입출력, 전체 영상과 동작만 담은 영상을 보관한다.
+
 ## UR5e MuJoCo 시뮬레이터
 
 [환경 설치](SETUP.md)에서 만든 환경을 활성화하고 저장소 루트에서 실행한다.

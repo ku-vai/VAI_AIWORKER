@@ -1,0 +1,55 @@
+import { css } from '@emotion/react'
+
+export const brief = css({
+  display: 'grid',
+  gap: 9,
+  padding: '13px 14px',
+  background: '#f7f7fd',
+  border: '1px solid #e5e4f4',
+  borderRadius: 12,
+  fontSize: 13,
+  minWidth: 0,
+  '& p, & small': {
+    lineHeight: 1.55,
+    margin: 0,
+    fontSize: 12,
+    overflowWrap: 'anywhere',
+    color: '#545f78',
+  },
+  '& .row': { gap: 8, flexWrap: 'wrap' },
+  '& .actions': { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
+  '& .changes': {
+    fontSize: 12,
+    color: 'var(--violet)',
+    overflowWrap: 'anywhere',
+    whiteSpace: 'pre-wrap',
+  },
+  '& button, & a': { fontSize: 12 },
+})
+export const form = css({
+  display: 'grid',
+  gap: 16,
+  '& .parameter': {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0,1fr) minmax(120px,42%)',
+    alignItems: 'center',
+    gap: 12,
+    fontSize: 14,
+    paddingBottom: 12,
+    borderBottom: '1px solid #edf0f4',
+  },
+  '& .parameter small': {
+    fontSize: 12,
+    fontWeight: 400,
+    display: 'block',
+    marginTop: 4,
+    color: 'var(--gray)',
+  },
+  '& input:not([type=checkbox]), & select, & textarea': { width: '100%', minWidth: 0 },
+  '& input[type=checkbox]': { justifySelf: 'end', accentColor: 'var(--violet)', height: 18, width: 18 },
+  '& textarea': { padding: 10, resize: 'vertical' },
+  '& .changed': { color: 'var(--violet)' },
+  '& .stash': { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  '& .stash select': { flex: 1, minWidth: 140 },
+  '& .stash input': { flex: 1, minWidth: 140 },
+})

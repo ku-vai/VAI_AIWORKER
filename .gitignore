@@ -15,3 +15,9 @@ __pycache__/
 # Legacy data/assets not used by the deployed Quest pipeline.
 /ri_motion_v5_VR/bvh/
 /ri_motion_v5_VR/ri_motion_v5_package/leap2/leapmotion_mac.zip
+
+/logs/ai_worker/
+/vai_robotics/agentic/dashboard/node_modules/
+/vai_robotics/agentic/dashboard/dist/
+# Compatibility assets used only by an existing pre-migration process.
+/vai_robotics/ai_worker/static

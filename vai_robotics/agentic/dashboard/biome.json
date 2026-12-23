@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": { "includes": ["src/**", "tests/**", "*.ts", "*.json", "index.html", "!package-lock.json"] },
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 105 },
+  "javascript": {
+    "formatter": { "semicolons": "asNeeded", "quoteStyle": "single", "jsxQuoteStyle": "double" }
+  },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } }
+}

@@ -1,0 +1,210 @@
+import { css } from '@emotion/react'
+
+export const controls = css({
+  '.primary': {
+    color: 'white',
+    background: 'var(--violet)',
+    borderColor: 'transparent',
+    fontWeight: 600,
+  },
+  '.primary:enabled:hover, .button.primary:hover': {
+    background: '#5034d9',
+    borderColor: 'transparent',
+  },
+  '.plain, .link': {
+    background: 'transparent',
+    boxShadow: 'none',
+    borderColor: 'transparent',
+  },
+  '.link': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '2px 0',
+    color: 'var(--gray)',
+    fontSize: 13,
+    fontWeight: 500,
+  },
+  '.link .lucide': {
+    width: 15,
+    height: 15,
+  },
+  '.link:enabled:hover, a.link:hover, .accent': {
+    color: 'var(--violet)',
+    background: 'transparent',
+    borderColor: 'transparent',
+  },
+  '.plain:enabled:hover': {
+    background: 'var(--soft)',
+    borderColor: 'transparent',
+  },
+  '.tabs': {
+    display: 'flex',
+    gap: 3,
+    background: 'var(--soft)',
+    borderRadius: 10,
+    padding: 4,
+  },
+  '.tabs button': {
+    flex: 1,
+    whiteSpace: 'nowrap',
+    fontSize: 13,
+    color: 'var(--gray)',
+    padding: '6px 12px',
+    borderRadius: 7,
+    background: 'transparent',
+    border: 'none',
+  },
+  '.tabs button[aria-pressed="true"]': {
+    color: 'var(--ink)',
+    background: 'white',
+    boxShadow: '0 1px 4px #252b4424',
+    fontWeight: 650,
+  },
+  '.picon': {
+    display: 'inline-grid',
+    placeItems: 'center',
+    width: 40,
+    height: 40,
+    borderRadius: 11,
+    background: 'var(--soft)',
+    flexShrink: 0,
+  },
+  '.picon .lucide': {
+    width: 22,
+    height: 22,
+    strokeWidth: 2,
+  },
+  '.picon.direct': {
+    color: '#3072dd',
+    background: '#e2edff',
+  },
+  '.picon.agentic': {
+    color: '#6947dc',
+    background: '#ebe5ff',
+  },
+  '.picon.amp1': {
+    color: '#008b73',
+    background: '#dcf5ed',
+  },
+  '.picon.tiny': {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+  },
+  '.picon.tiny .lucide': {
+    width: 17,
+    height: 17,
+  },
+  '.choice': {
+    justifyContent: 'start',
+    gap: 13,
+    textAlign: 'left',
+    padding: '13px 15px',
+    width: '100%',
+    fontSize: 15,
+    borderRadius: 11,
+  },
+  '.choice[aria-pressed="true"]': {
+    background: '#f8f7ff',
+    borderColor: '#ada2fa',
+  },
+  '.choice[aria-pressed="true"]:enabled:hover': {
+    background: '#f2efff',
+    borderColor: '#8271f1',
+  },
+  '.choice small': {
+    marginTop: 2,
+    fontSize: 12.5,
+  },
+  '.tick': {
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 5,
+    width: 19,
+    height: 19,
+    marginLeft: 'auto',
+    flex: 'none',
+    background: 'white',
+    border: '1.4px solid #c2c7d4',
+  },
+  '.tick.on': {
+    color: 'white',
+    background: 'var(--violet)',
+    borderColor: 'var(--violet)',
+  },
+  '.tick svg': {
+    width: 14,
+    height: 14,
+    strokeWidth: 3,
+  },
+  '.empty': {
+    textAlign: 'center',
+    color: 'var(--gray)',
+    padding: '44px 20px',
+    borderRadius: 15,
+    border: '1px dashed #ccd0df',
+    background: '#ffffff91',
+  },
+  '.empty button': {
+    marginTop: 16,
+  },
+  '.screen': {
+    position: 'relative',
+    display: 'grid',
+    placeItems: 'center',
+    background: '#252933',
+    color: '#e5e9f1',
+    aspectRatio: '16 / 9',
+    borderRadius: 13,
+    overflow: 'hidden',
+  },
+  '.screen img, .screen video': {
+    display: 'block',
+    width: '100%',
+    height: '100%',
+    objectFit: 'contain',
+    position: 'absolute',
+    inset: 0,
+  },
+  'button:disabled, select:disabled, textarea:disabled': {
+    cursor: 'default',
+    opacity: 0.5,
+  },
+  'button:enabled:hover, .button:hover, select:enabled:hover': {
+    background: '#f8f8fc',
+    borderColor: '#c3c6d4',
+  },
+  '@media (max-width: 630px)': {
+    '.modal-content > .tabs': {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(2, 1fr)',
+    },
+  },
+  '.playback-tools': {
+    margin: '12px 0',
+  },
+  '.playback-tools select': {
+    paddingBlock: 7,
+  },
+  '.badge': {
+    display: 'inline-block',
+    fontSize: 11,
+    flex: 'none',
+    padding: '3px 8px',
+    borderRadius: 7,
+    color: '#646c7e',
+    background: '#f1f3f6',
+    whiteSpace: 'nowrap',
+    fontWeight: 550,
+    verticalAlign: 'middle',
+    '&.completed, &.success': {
+      background: '#e5f7ef',
+      color: 'var(--green)',
+    },
+    '&.failed, &.failure': {
+      background: '#fff0ef',
+      color: 'var(--red)',
+    },
+  },
+})

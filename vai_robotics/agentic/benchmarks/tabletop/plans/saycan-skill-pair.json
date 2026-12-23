@@ -1,0 +1,86 @@
+{
+  "variants": [
+    {
+      "preset": "saycan",
+      "settings": {}
+    },
+    {
+      "preset": "saycan",
+      "settings": {
+        "skill": "poses"
+      }
+    }
+  ],
+  "models": [
+    "gpt-6.3-astra"
+  ],
+  "seed_count": 1,
+  "repeats": 1,
+  "agentic_turns": null,
+  "format": "agentic.tabletop/1",
+  "task_revision": "google-tabletop-local-v2",
+  "total": 2,
+  "seed": 18,
+  "tasks": [
+    "cap-demo"
+  ],
+  "instruction": "put the blue block on the yellow bowl",
+  "resolved": [
+    {
+      "preset": "saycan",
+      "parameters": {
+        "scoring": "auto",
+        "fusion": "product",
+        "affordance_weight": 1.0,
+        "done_prior": 0.2,
+        "max_decisions": 5,
+        "describe_objects": false,
+        "plan_first": true,
+        "skill": "transporter",
+        "rgb_noise": 3,
+        "depth_noise_mm": 3,
+        "heatmap_noise": 0,
+        "motion": "saycan",
+        "suffix": ""
+      },
+      "id": "3d85b8f8fc67",
+      "revision": 3,
+      "limits": {
+        "steps": 100,
+        "turns": 300
+      },
+      "source_revision": "google-research blob:738afce79b1d941a29abea41164438ea11cba82c",
+      "scoring": {
+        "gpt-6.3-astra": "rank"
+      }
+    },
+    {
+      "preset": "saycan",
+      "parameters": {
+        "scoring": "auto",
+        "fusion": "product",
+        "affordance_weight": 1.0,
+        "done_prior": 0.2,
+        "max_decisions": 5,
+        "describe_objects": false,
+        "plan_first": true,
+        "skill": "poses",
+        "rgb_noise": 3,
+        "depth_noise_mm": 3,
+        "heatmap_noise": 0,
+        "motion": "saycan",
+        "suffix": ""
+      },
+      "id": "076f25850b13",
+      "revision": 3,
+      "limits": {
+        "steps": 100,
+        "turns": 300
+      },
+      "source_revision": "google-research blob:738afce79b1d941a29abea41164438ea11cba82c",
+      "scoring": {
+        "gpt-6.3-astra": "rank"
+      }
+    }
+  ]
+}

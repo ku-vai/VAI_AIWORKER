@@ -6,12 +6,9 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from vai_robotics.ur5e.controllers import (
-    MAX_ANGULAR_SPEED, MAX_LINEAR_SPEED, MAX_POSITION_LEAD, MAX_ROTATION_LEAD, bounded_vector,
-)
 from vai_robotics.ur5e.rg2 import RG2
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, RG2Preview, rg2_angle, rg2_width_mm
-from vai_robotics.ur5e.servo import JOINT_SPEED, arm_target
+from vai_robotics.ur5e.servo import arm_target
 
 from .. import DROID_HZ
 from .rig import SIM_RIG
@@ -20,6 +17,7 @@ from .scene import ARM, BLOCK_START_M, DRIVE, build_model
 
 _SUBSTEPS = 3  # Keep each RG2 update below its 50 ms time cap.
 _TICK_S = 1 / (DROID_HZ * _SUBSTEPS)
+_JOINT_SPEED = np.pi  # rad/s, the UR5e's rated joint speed
 _GRIP_LEAD_MM = 10.  # setpoint lead that saturates the drive when an object blocks the fingers
 
 
@@ -99,25 +97,18 @@ class Simulation:
         return 1000 * (self._data.body("block").xpos[2] - BLOCK_START_M[2])
 
     def step(self, pose, closed):
-        """Advance one 15 Hz policy interval, applying the teleop TCP speed limits."""
+        """Advance one 15 Hz policy interval towards a target, without a speed limit beyond the arm's own."""
         if not isinstance(closed, (bool, np.bool_)):
             raise ValueError("Expected a boolean gripper target.")
-        xyz, rot = self._target
         position = np.asarray(pose[0], dtype=float)
-        if position.shape != (3,):
-            raise ValueError("Expected a three-dimensional position.")
-        # Rate-limit against the previous command, then limit the lead over physical feedback.
-        xyz = xyz + bounded_vector(position - xyz, MAX_LINEAR_SPEED / DROID_HZ)
-        angle = bounded_vector((pose[1] * rot.inv()).as_rotvec(), MAX_ANGULAR_SPEED / DROID_HZ)
-        measured, orientation = self.pose()
-        xyz = measured + bounded_vector(xyz - measured, MAX_POSITION_LEAD)
-        lead = (Rotation.from_rotvec(angle) * rot * orientation.inv()).as_rotvec()
-        self._target = xyz, Rotation.from_rotvec(bounded_vector(lead, MAX_ROTATION_LEAD)) * orientation
+        if position.shape != (3,) or not np.isfinite(position).all():
+            raise ValueError("Expected a finite three-dimensional position.")
+        self._target = position, pose[1]
         data = self._data
         for _ in range(_SUBSTEPS):
             xyz, rot = self._target
             data.ctrl[ARM] = arm_target(self._model, data, "attachment_site", xyz - rot.apply(self._tcp), rot,
-                                        data.ctrl[ARM], max_step=JOINT_SPEED * _TICK_S)
+                                        data.ctrl[ARM], max_step=_JOINT_SPEED * _TICK_S)
             self._ticks += 1
             now = self._ticks * _TICK_S
             width = self._grip.update(now, None, closed, closed, open_width_mm=OPEN_WIDTH_MM)

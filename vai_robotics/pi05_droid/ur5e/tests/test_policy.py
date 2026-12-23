@@ -1,5 +1,6 @@
 """Check the full OpenPI observation boundary."""
 
+from dataclasses import replace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,7 @@ from openpi_client import msgpack_numpy
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.pi05_droid.policy import connect_policy
+from vai_robotics.pi05_droid.ur5e.kinematics import FRANKA_RESPONSE
 from vai_robotics.pi05_droid.ur5e.policy import DroidPolicy
 
 from .samples import actions, sample
@@ -36,6 +38,37 @@ class PolicyTest(unittest.TestCase):
         for width, fraction in [(0, 1), (110, 0), (111, 0)]:
             DroidPolicy(infer, obs.pose, "reach", yaw_deg=90.).predict(sample(width))
             np.testing.assert_allclose(infer.call_args.args[0]["observation/gripper_position"], [fraction])
+
+    def test_tilt_turns_about_the_fingertips(self):
+        xyz, rotation = np.array([-.5, -.15, .25]), Rotation.from_euler("x", 180, degrees=True)
+        obs = replace(sample(), pose=(xyz, rotation))
+        chunk = np.zeros((15, 8), np.float32)
+        chunk[:, 5] = .5  # one wrist joint, which tilts the hand
+        paths = {}
+        for offset in (0., .085):
+            policy = DroidPolicy(lambda request: {"actions": chunk}, obs.pose, "tilt", yaw_deg=90.,
+                                 fingertip_offset_m=offset)
+            paths[offset] = policy.predict(obs).targets
+        for (tcp, turn), (tip, tip_turn) in zip(paths[.085], paths[0.], strict=True):
+            np.testing.assert_allclose((turn * tip_turn.inv()).magnitude(), 0, atol=1e-4)
+            # The fingertips now follow the path that the TCP followed before.
+            np.testing.assert_allclose(tcp + turn.apply([0, 0, .085]) - rotation.apply([0, 0, .085]), tip, atol=1e-5)
+        self.assertGreater((paths[.085][-1][1] * rotation.inv()).magnitude(), .1)
+        self.assertGreater(np.linalg.norm(paths[.085][-1][0] - paths[0.][-1][0]), .005)
+
+    def test_chunks_continue_the_motion_of_a_compliant_franka(self):
+        obs = sample()
+        chunk = np.zeros((15, 8), np.float32)
+        chunk[:, 6] = .1  # turns the hand in place by .02 rad per step if every target is reached
+        policy = DroidPolicy(lambda request: {"actions": chunk}, obs.pose, "turn", yaw_deg=90.)
+        turns, pose = [], obs.pose
+        for _ in range(4):
+            targets = policy.predict(replace(obs, pose=pose)).targets
+            turns += [(b[1] * a[1].inv()).magnitude() for a, b in zip([pose, *targets], targets)]
+            pose = targets[-1]
+        pull, momentum = FRANKA_RESPONSE
+        expected = .02 * pull * (1 - momentum ** np.arange(1, 33)) / (1 - momentum)
+        np.testing.assert_allclose(turns, expected, atol=2e-5)  # also across the ends of the chunks
 
     def test_invalid_observation_or_response(self):
         obs = sample()
@@ -82,4 +115,4 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(second.kwargs["closed"])
         xyz, rot = first.args[0]
         np.testing.assert_allclose(xyz, result.targets[0][0] + rot.apply([.1, 0, 0]))
-        self.assertAlmostEqual(rot.magnitude(), .01, places=7)
+        self.assertAlmostEqual(rot.magnitude(), .01 * FRANKA_RESPONSE[0], places=7)

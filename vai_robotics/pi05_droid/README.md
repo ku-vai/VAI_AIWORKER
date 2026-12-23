@@ -48,9 +48,9 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5
 | 입력줄 클릭, `Ctrl+A` | 지시문 전체 선택. 이어서 입력하면 새 지시문으로 바뀜 |
 | 왼쪽 드래그, 오른쪽 드래그, 휠 | 시점 회전, 이동, 확대 |
 
-한 번에 최대 38회 추론(시뮬레이션 약 20초)하며 `--chunks`로 바꿀 수 있다. 끝나면 블록 중심이 처음보다 얼마나 올라갔는지 표시한다. `--output`을 지정하면 실행마다 `run-001`, `run-002` 폴더에 저장한다.
+한 번에 최대 75회 추론(시뮬레이션 40초)하며 `--chunks`로 바꿀 수 있다. 끝나면 블록 중심이 처음보다 얼마나 올라갔는지 표시한다. `--output`을 지정하면 실행마다 `run-001`, `run-002` 폴더에 저장한다.
 
-`--yaw-deg`는 정책이 학습한 Panda의 앞쪽을 UR5e에서 어느 방향으로 볼지 정한다. `sim`의 기본값은 이 장면의 카메라에 맞춘 180°다. 다른 값을 쓰면 정책이 영상에서 본 방향과 팔이 움직이는 방향이 어긋나 블록을 빗나간다. 실기의 값은 [카메라 방향에 맞춰 따로 정한다](#실기의-yaw-정하기).
+정책이 학습한 Panda의 앞쪽은 UR5e 베이스의 −X, 즉 180° 방향으로 고정되어 있다. [손목 카메라가 이 방향에 맞아야 한다](#방향-기준-yaw-180).
 
 공개 체크포인트는 블록까지 다가가 밀기도 하지만 이 장면에서 들어 올린 적은 없다(2026년 12월 시험 22회 중 0회). 로봇과 그리퍼의 모양, 카메라 위치가 학습 데이터와 다른 점이 원인으로 보인다.
 
@@ -82,17 +82,18 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid ser
 uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5e sim --port 8805 --chunks 4
 ```
 
-- `--chunks`는 새로 관측하고 추론할 횟수다. 기본값은 1이고 `--interactive`에서는 38이다. 매번 전체 15개 동작 중 앞쪽 `--horizon`개만 적용한다. 기본값은 8이다. 시뮬레이션 시간은 한 동작당 1/15초이며 추론 시간은 별도다.
+- `--chunks`는 새로 관측하고 추론할 횟수다. 기본값은 1이고 `--interactive`에서는 75다. `real`은 `experiment.toml`의 값을 쓴다. 75회면 600스텝으로 OpenPI의 DROID 실행 코드와 같다. 매번 전체 15개 동작 중 앞쪽 `--horizon`개만 적용한다. 기본값은 8이다. 시뮬레이션 시간은 한 동작당 1/15초이며 추론 시간은 별도다.
+- `--seed`는 정책이 동작을 뽑을 때 쓰는 난수의 시드다(`sim`, `shadow`, `real`). 생략하면 프로그램을 켤 때마다 새로 뽑아 터미널에 표시한다. 한 프로그램에서 다시 실행하면 난수가 이어진다. `--port`를 쓰면 서버의 난수를 따르므로 지정할 수 없다.
 - `--output`은 새 디렉터리를 만든다. `simulation.mp4`는 왼쪽 전면, 오른쪽 손목의 시뮬레이션 영상이다. `trajectory.jsonl`에는 매 추론 시점의 UR5e 관절각, 그리퍼 폭, 가상 Panda 관절각, 원본 동작 15개, 적용한 TCP 목표, RG2 목표 폭(`rg2_targets_mm`), 시뮬레이션 관절각과 블록이 올라간 높이(`block_lift_mm`)를 기록한다. 관절각은 rad, TCP는 베이스 기준 xyz(m)와 회전 벡터(rad), 폭은 mm다. 옵션을 생략하면 파일을 저장하지 않는다.
 
 ## 7축 정책과 6축 로봇의 연결
 
 [OpenPI DROID 예제](https://github.com/Physical-Intelligence/openpi/tree/main/examples/droid)와 [모델 설정](https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/training/config.py#L630-L642)에 맞춰 외부·손목 RGB 영상을 비율을 유지해 224×224로 맞춘다. 모델 입력에는 7축 Franka Panda의 관절각과 그리퍼 닫힘 비율이 필요하다. OpenPI가 프롬프트 처리와 정규화·역정규화를 수행한다.
 
-1. 시작 시 UR5e TCP를 가상 Panda의 DROID 초기 자세와 정렬한다. 시뮬레이션에서는 플랜지를 기준점으로 쓴다. `--yaw-deg`는 Panda의 +X가 UR5e 베이스의 어느 방향인지 정한다. `sim`의 기본값 180°는 −X에 대응한다. `shadow`와 `convert`는 실제 카메라에 따라 값이 달라지므로 기본값이 없고 반드시 지정해야 한다.
+1. 시작 시 UR5e TCP를 가상 Panda의 DROID 초기 자세와 정렬한다. 시뮬레이션에서는 플랜지를 기준점으로 쓴다. Panda의 +X는 UR5e 베이스의 −X에 대응한다(yaw 180°, [rig.py](ur5e/rig.py)의 `YAW_DEG`).
 2. 매번 현재 TCP에서 가상 Panda의 역기구학을 풀고, RG2의 110 mm를 완전 열림으로 가정해 닫힘 비율을 계산한다. 역기구학 오차가 0.5 mm 또는 0.002 rad를 넘으면 중단한다.
 3. 모델 출력은 15×8이다. [DROID 제어기](https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py#L79-L90)에 맞춰 앞의 일곱 값 중 절댓값이 1을 넘는 축이 있으면 일곱 값을 같은 비율로 줄인다. 각 값에 0.2 rad를 곱해 가상 Panda 자세를 갱신한다. 마지막 값이 0.5보다 크면 닫힘으로 해석한다.
-4. Panda 순기구학으로 얻은 상대 변위를 UR5e의 TCP 목표로 변환한다. 목표의 변화율은 0.10 m/s와 0.60 rad/s 이내로 제한하고 MuJoCo 위치 제어기로 추종한다. 이 변환은 다른 로봇에서 학습한 정책을 살펴보기 위한 근사다. 화면에 보이는 도달 동작만으로 실제 충돌 회피나 작업 성공을 판단할 수 없다.
+4. Panda 순기구학으로 얻은 상대 변위를 UR5e의 TCP 목표로 변환한다. 가상 Panda는 DROID의 Franka가 같은 명령에 실제로 움직인 만큼 움직인다([Franka의 반응](#franka의-반응)). 목표는 MuJoCo 위치 제어기로 추종한다. 이 변환은 다른 로봇에서 학습한 정책을 살펴보기 위한 근사다. 화면에 보이는 도달 동작만으로 실제 충돌 회피나 작업 성공을 판단할 수 없다.
 
 ### UR5e 패키지 구성
 
@@ -104,7 +105,8 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5
 | [scene.py](ur5e/scene.py), [simulation.py](ur5e/simulation.py) | 접촉이 있는 MuJoCo 모델과 제어 |
 | [runner.py](ur5e/runner.py), [recording.py](ur5e/recording.py) | 관측·추론·실행 반복과 결과 저장 |
 | [window.py](ur5e/window.py), [window_app.py](ur5e/window_app.py), [panel.py](ur5e/panel.py) | MuJoCo 창과 화면 구성 |
-| [hardware.py](ur5e/hardware.py), [realsense.py](ur5e/realsense.py) | 실기 상태와 카메라 읽기 |
+| [hardware.py](ur5e/hardware.py), [realsense.py](ur5e/realsense.py) | 실기와 카메라 연결 |
+| [real_session.py](ur5e/real_session.py), [real_window_app.py](ur5e/real_window_app.py) | 실기 구동 루프와 조작 창 |
 | [dataset.py](ur5e/dataset.py) | 시연 데이터 변환 |
 
 팔 제어 계산과 RG2의 폭·각도 계산은 텔레옵 시뮬레이터와 공용인 [servo.py](../ur5e/servo.py), [rg2_visual.py](../ur5e/rg2_visual.py)에 있다.
@@ -129,8 +131,8 @@ from vai_robotics.pi05_droid.ur5e import PandaToUR5e, UR5eToPanda
 
 start = np.array([-.13, .49, .48]), Rotation.from_euler("x", np.pi)
 next_tcp = start[0] + [0., .002, 0.], start[1]
-encoder = UR5eToPanda(start, yaw_deg=90)
-decoder = PandaToUR5e(start, yaw_deg=90)
+encoder = UR5eToPanda(start, yaw_deg=180)
+decoder = PandaToUR5e(start, yaw_deg=180)
 
 state = encoder.state(start, width_mm=75.)
 action = encoder.action(start, next_tcp, target_width_mm=0.)
@@ -142,13 +144,13 @@ print(targets.tcp[0], targets.width_mm[0], targets.closed[0])
 
 ## UR5e 시연을 파인튜닝 데이터로 변환
 
-[UR5e 시연 기록](../ur5e/README.md#시연-데이터셋-기록)으로 만든 **LeRobot v3.0** 디렉터리를 지정한다. `meta/info.json`이 있는 경로여야 한다. RG2의 관측 폭과 명령 폭, 전면·손목 영상, 에피소드별 작업 지시가 필요하다. 두 카메라의 이름이 다르면 `--front`, `--wrist`로 지정한다. `--yaw-deg`에는 [녹화한 카메라에 맞는 값](#실기의-yaw-정하기)을 넣는다. 변환에는 모델 가중치나 실기 연결이 필요하지 않다.
+[UR5e 시연 기록](../ur5e/README.md#시연-데이터셋-기록)으로 만든 **LeRobot v3.0** 디렉터리를 지정한다. `meta/info.json`이 있는 경로여야 한다. RG2의 관측 폭과 명령 폭, 전면·손목 영상, 에피소드별 작업 지시가 필요하다. 두 카메라의 이름이 다르면 `--front`, `--wrist`로 지정한다. 녹화할 때의 손목 카메라도 [방향 기준](#방향-기준-yaw-180)에 맞아야 한다. 변환에는 모델 가중치나 실기 연결이 필요하지 않다.
 
 ```bash
 uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5e convert \
   --source datasets/ur5e/sim/eef-delta-position \
   --output datasets/ur5e/finetune/local/ur5e_droid \
-  --front front --wrist wrist --yaw-deg "$YAW_DEG"
+  --front front --wrist wrist
 ```
 
 - 출력은 현재 OpenPI 환경이 읽는 **LeRobot v2.1**이다. 원본 디렉터리 밖에 새 경로를 지정한다. 모든 에피소드의 변환이 성공해야 결과가 저장된다. 사용한 yaw, 카메라 이름, RG2 열림 폭, 원본 폴더 이름은 `meta/ur5e_conversion.json`에 함께 저장된다. yaw가 다른 데이터는 섞어 학습하지 않는다.
@@ -164,18 +166,18 @@ from vai_robotics.pi05_droid.ur5e import convert_recording
 
 batch = convert_recording(
     rows["control.elapsed_s"], rows["observation.eef_pose"],
-    rows["observation.state"], rows["action"], yaw_deg=90,
+    rows["observation.state"], rows["action"], yaw_deg=180,
 )
 print(batch.joint_position.shape, batch.gripper_position.shape, batch.actions.shape)
 ```
 
 ## 선택 사항 · 실기 상태 읽기
 
-`sim`은 실기와 카메라를 열지 않는다. `check`와 `shadow`는 실기 주소를 모두 지정해야 한다. `--extra hardware`로 드라이버를 추가하고 [UR 컨트롤러의 RTDE 서비스](https://docs.universal-robots.com/tutorials/communication-protocol-tutorials/rtde-guide.html)를 확인한다. 현재 컨트롤러 주소와 RG2 Compute Box 주소를 각각 셸 변수 `ROBOT_IP`, `GRIPPER_IP`에, [카메라 방향에 맞춘 yaw](#실기의-yaw-정하기)를 `YAW_DEG`에 지정한 후 실행한다.
+`sim`은 실기와 카메라를 열지 않는다. `check`와 `shadow`는 실기 주소를 모두 지정해야 한다. `--extra hardware`로 드라이버를 추가하고 [UR 컨트롤러의 RTDE 서비스](https://docs.universal-robots.com/tutorials/communication-protocol-tutorials/rtde-guide.html)를 확인한다. 현재 컨트롤러 주소와 RG2 Compute Box 주소를 각각 셸 변수 `ROBOT_IP`, `GRIPPER_IP`에 지정한 후 실행한다.
 
 ```bash
 uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_robotics.pi05_droid.ur5e check --robot-ip "$ROBOT_IP" --gripper-ip "$GRIPPER_IP"
-uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_robotics.pi05_droid.ur5e shadow --robot-ip "$ROBOT_IP" --gripper-ip "$GRIPPER_IP" --yaw-deg "$YAW_DEG" \
+uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_robotics.pi05_droid.ur5e shadow --robot-ip "$ROBOT_IP" --gripper-ip "$GRIPPER_IP" \
   --prompt "Move the gripper above the red block." --output "logs/ur5e/shadow-$(date +%Y%m%d-%H%M%S)"
 ```
 
@@ -183,18 +185,70 @@ uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_roboti
 - `shadow`는 매 추론마다 실측 관절각과 폭에서 시뮬레이션을 다시 시작한다. 실측 TCP와 시뮬레이션 플랜지의 상대 변환을 유지해 예측 동작을 재생한다. 실물 팔이나 그리퍼에 명령을 전송하지 않고 실물 영상을 파일에 저장하지 않는다.
 - USB 기본 배치는 전면 D435i와 손목 D405다. 필요하면 `--front-serial`과 `--wrist-serial`로 지정한다. 기존 ZMQ 영상 송출기를 쓰면 `--front tcp://127.0.0.1:5570 --wrist tcp://127.0.0.1:5571`로 두 채널을 지정한다. 피드백이나 영상이 누락되면 실행을 중단한다.
 
-### 실기의 yaw 정하기
+### 방향 기준 (yaw 180°)
 
-DROID의 손목 영상은 시작 자세에서 위쪽이 로봇 베이스를 향한다(Panda의 −X). 실기에서도 이 관계가 유지되는 값을 고른다. 시작 자세에서 손목 영상을 보며 팔을 베이스 축을 따라 조금 움직인다. 영상 속 물체가 화면 아래로 내려가는 이동 방향이 영상의 위쪽이다.
+정책은 Panda를 기준으로 움직임을 내므로, Panda의 앞쪽(+X)이 UR5e의 어느 방향인지 정해야 한다. 이 패키지는 `sim`, `shadow`, `real`, `convert`에서 항상 180°, 즉 UR5e 베이스의 −X로 계산한다. 이 값은 정책에 넣는 관절 상태와 정책이 낸 움직임을 UR5e로 옮길 때 모두 쓰인다. 영상은 바꾸지 않는다.
 
-| 영상 위쪽에 해당하는 베이스 방향 | `--yaw-deg` |
+그래서 시작 자세의 손목 영상이 DROID와 같아야 한다.
+
+- 그리퍼가 영상 아래쪽 가운데에 있고 두 손가락이 좌우로 보인다.
+- 영상 위쪽이 UR5e 베이스의 +X를 향한다. 팔을 +X로 조금 옮기면 물체가 화면 아래로 내려간다.
+
+카메라 장착이나 시작 자세의 J6이 바뀌어 이 조건이 깨지면, 팔이 정책이 의도한 곳과 다른 방향으로 간다. 몇 도의 차이는 괜찮지만(3°면 25 cm에 약 1.3 cm) 더 크면 카메라를 다시 단다. 텔레옵 패널의 **앞뒤·좌우 반전 (180°)** 은 조작자가 보는 방향에 손동작을 맞추는 설정이며 이 값과 관계없다.
+
+## Franka의 반응
+
+정책이 내는 관절 속도는 1/15초 동안의 이동 목표다. DROID의 Franka는 부드럽게 제어되어 그 시간에 목표까지 가지 못하고, 다음 목표는 [실제로 도달한 위치에서 다시 잡는다](https://github.com/droid-dataset/droid/blob/main/droid/franka/robot.py). 목표를 모두 더해 그대로 따라가면 실제 Franka보다 3배쯤 멀리, 빠르게 움직인다.
+
+그래서 가상 Panda는 한 스텝에 `0.0855 × 목표까지의 변화량 + 0.698 × 직전 스텝의 이동량`만큼 움직인다([`FRANKA_RESPONSE`](ur5e/kinematics.py)). 추론하는 동안 팔이 기다려도 직전 이동량은 다음 추론으로 이어진다. 이 값은 [DROID 공개 데이터](https://huggingface.co/datasets/cadene/droid_1.0.1)의 에피소드 0, 900, 1800, …, 90000(101개)에서 8스텝 동안의 관절 오차가 가장 작도록 구했다. 우리 과제의 결과로 조절하지 않는다.
+
+구할 때 쓰지 않은 에피소드 106개에서 8스텝 뒤의 손 위치 오차(중앙값)와 이동 거리다. 사람이 원격 조종한 데이터이므로 정책을 실행할 때의 Franka와 똑같다고 확인한 것은 아니다.
+
+| 방식 | 오차 | 실제 Franka 대비 이동 거리 |
+| --- | --- | --- |
+| 목표를 모두 더함 | 129 mm | 321% |
+| 지금 방식 | 20 mm | 91% |
+
+`DroidPolicy`를 쓰는 모든 실행(`sim`, `shadow`, `real` 등)에 적용된다. `convert`로 만든 학습 데이터는 도달한 위치의 차이를 동작으로 기록하므로, 그 데이터로 미세조정한 모델에는 이 반응을 쓰면 안 된다.
+
+## 실기 구동
+
+`real`은 실제 UR5e를 움직인다. 모의 로봇으로만 시험했으므로 첫 실행에서는 비상정지 버튼에 손을 두고 물체 없이 시작한다. 창의 STOP은 소프트웨어 정지이며 비상정지를 대신하지 않는다. 현재 작업대의 주소와 측정값은 [실기 설정 기록](REAL_ROBOT.md)에 있다. 정책은 테이블, 지그, 사람을 피하지 않는다.
+
+1. 펜던트에서 active TCP, 페이로드, 안전 평면이 맞는지 확인한다. 높이와 범위 제한은 이 TCP를 기준으로 하므로 TCP를 바꾸면 다음 단계의 높이를 다시 잰다. 원격 제어를 켜고 실행 중인 프로그램을 정지한다. 다른 텔레옵 세션도 닫는다.
+2. 그리퍼를 완전히 닫은 상태로 손끝을 테이블에 가볍게 대고 펜던트의 TCP Z(베이스 기준)를 읽는다. RG2는 닫힐수록 손끝이 내려가므로 닫은 상태에서 잰다. 이 값을 [experiment.toml](experiment.toml)의 `min_z_mm`에 넣는다. 여유를 더하면 테이블에 덜 닿지만 낮은 물체를 집지 못한다.
+3. 손가락이 아래를 향하고 작업 공간이 두 카메라에 보이는 시작 자세로 팔을 옮긴 뒤 실행한다.
+
+```bash
+uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_robotics.pi05_droid.ur5e real --robot-ip "$ROBOT_IP" --gripper-ip "$GRIPPER_IP" \
+  --prompt "Move the gripper above the red block."
+```
+
+결과에 영향을 주는 값은 모두 [experiment.toml](experiment.toml)에 설명과 함께 있다. `real`, `shadow`, `check`가 이 파일을 읽으며 같은 값을 명령 옵션으로 줄 수는 없다. 난수 시드만 `--seed`로 준다. 사용한 값은 켤 때 터미널에 표시되고 실행마다 `run.json`에 남는다.
+
+창 위쪽에는 두 카메라의 실시간 영상, 아래에는 실측 관절각으로 그린 로봇, 오른쪽에는 마지막 추론에 들어간 영상과 상태가 나온다.
+
+- **START**는 입력한 태스크를 시작한다. 마우스로만 누를 수 있고 Enter로는 움직이지 않는다. `predictions`번(75번) 추론한 뒤 스스로 멈춘다.
+- **STOP** 또는 Esc는 팔을 멈추고 제어 연결을 끊는다. 창이 포커스를 잃어도 멈춘다.
+- **RESET**은 관절별 최대 20°/s로 시작 자세에 돌아간다. 시작 자세는 `initial_joints_deg`다. 터미널에 그 위치가 표시된다.
+- **VIDEO**는 마지막 실행의 영상을 데스크톱 기본 재생기로 연다. 한 번이라도 실행한 뒤에 나타난다.
+
+실행마다 `logs/ur5e/real-<날짜>-<시각>/`에 기록이 남는다. 위치는 `--record-dir`로 바꾼다. 카메라 영상이 들어 있으며 Git에는 올라가지 않는다.
+
+| 파일 | 내용 |
 | --- | --- |
-| +X | 180 |
-| −X | 0 |
-| +Y | 270 |
-| −Y | 90 |
+| `video.mp4` | 전면과 손목 영상, 시각, 추론 번호, TCP, 그리퍼 폭 |
+| `run.json` | 과제 문장, 설정, 실행 시간, 끝난 이유 |
+| `trajectory.jsonl`, `observations/` | 추론마다 정책의 출력과 목표, 정책에 들어간 영상 |
+| `states.jsonl` | 측정한 관절과 TCP |
 
-손목 카메라의 장착 방향이나 시작 자세의 J6이 바뀌면 다시 확인한다. 텔레옵 패널의 **앞뒤·좌우 반전 (180°)** 은 조작자가 보는 방향에 손동작을 맞추는 설정이며 이 값과 관계없다. 녹화한 시연을 `convert`로 변환할 때도 같은 값을 지정한다.
+정책은 손끝을 중심으로 손을 움직이고 기울인다. 로봇의 active TCP가 손끝보다 위에 있으면 `fingertip_offset_mm`에 TCP에서 손끝까지의 거리를 준다(`shadow`와 `real`). 펜던트의 TCP는 바꾸지 않는다. `min_z_mm`과 표시되는 위치는 계속 active TCP 기준이다. `convert`와 `sim`에는 아직 적용되지 않는다.
+
+손목 영상이 하얗게 날아가면 `wrist_exposure_ms`로 USB D405의 노출을 고정한다. 프로그램을 끝내면 자동 노출로 돌아간다.
+
+TCP 목표는 `min_z_mm` 이상으로 자른다. `reach_mm`이 `inf`가 아니면 리셋 자세에서 축마다 그 거리 이내로도 자른다. 두 제한은 OpenPI에 없고 정책의 동작을 바꾸므로, 실험에 썼다면 값을 함께 보고한다. 자르는 기준은 TCP이므로 팔꿈치나 그리퍼 몸체의 충돌은 막지 못한다. OpenPI의 DROID 실행 코드처럼 15 Hz로 실행하며, 텔레옵의 속도 제한이나 별도의 속도 설정은 없다. 빠르기는 [Franka의 반응](#franka의-반응)을 따른다. 팔이 목표보다 `stop_lag_mm` 또는 `stop_lag_rad` 넘게 뒤처지면 멈춘다. 추론하는 동안에는 마지막 목표에서 기다린다. 카메라, 로봇 피드백, 추론, 창 가운데 하나라도 응답이 끊기거나 UR이 보호 정지하면 멈추고 이유를 표시한다. USB 카메라가 끊긴 경우에는 멈춘 상태에서 2초 뒤부터 자동으로 다시 연결하므로, 영상이 돌아오면 RESET부터 다시 시작한다. 끊긴 실행은 이어서 하지 않는다.
+
+그리퍼는 `use_gripper = true`일 때만 움직인다. 그러면 정책이 RG2를 여닫고 RESET은 팔을 옮기기 전에 그리퍼를 연다. 파지력은 `gripper_force_n`으로 정한다.
 
 ## 실기 없는 테스트
 

@@ -7,8 +7,11 @@ from . import DROID_HZ, HORIZON
 from .download import ASSETS, CACHE, CHECKPOINT
 
 
-def load_policy():
-    """Load the public JAX checkpoint. Local inference needs no server or socket."""
+def load_policy(seed=None):
+    """Load the public JAX checkpoint. Local inference needs no server or socket.
+
+    OpenPI starts its action noise from key 0. Give a seed to draw different noise.
+    """
     for name, info in ASSETS.items():
         path = CACHE / name
         if not path.is_file() or path.stat().st_size != info["size"]:
@@ -25,7 +28,10 @@ def load_policy():
         raise RuntimeError(f"Install the local inference dependencies with uv. Missing {exc.name}.") from exc
 
     print("Loading pi05_droid on", jax.devices(), flush=True)
-    return policy_config.create_trained_policy(config.get_config("pi05_droid"), CHECKPOINT)
+    policy = policy_config.create_trained_policy(config.get_config("pi05_droid"), CHECKPOINT)
+    if seed is not None:
+        policy._rng = jax.random.key(seed)  # create_trained_policy does not pass a key on.
+    return policy
 
 
 def serve(port):

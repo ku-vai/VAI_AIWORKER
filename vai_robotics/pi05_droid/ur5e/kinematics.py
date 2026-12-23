@@ -9,6 +9,9 @@ from scipy.spatial.transform import Rotation
 # https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py
 PANDA_RESET = np.deg2rad([0, -36, 0, -144, 0, 108, 0])
 RAD_PER_ACTION = 0.2
+# DROID's Franka is compliant and does not reach a target within one 15 Hz step. Each step it moves by
+# pull * (target - position) + momentum * (its previous step). Fitted to 101 public DROID episodes. See the README.
+FRANKA_RESPONSE = .0855, .698
 
 # Joint frames and limits from the Panda model (metres, radians):
 # https://github.com/google-deepmind/mujoco_menagerie/blob/main/franka_emika_panda/panda.xml

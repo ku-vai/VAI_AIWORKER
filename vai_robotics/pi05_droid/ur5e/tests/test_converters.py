@@ -104,7 +104,7 @@ class ConverterTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aperture"):
             encoder.state(tcp(0), None)
 
-    def test_droid_uniform_rescaling_and_binary_threshold(self):
+    def test_openpi_clipping_and_binary_threshold(self):
         actions = np.zeros((4, 8))
         actions[0, :2] = [2., .5]
         actions[:, 7] = [-1., .5, .6, 1.2]
@@ -112,7 +112,7 @@ class ConverterTest(unittest.TestCase):
         targets = decoder.convert(PANDA_RESET, actions)
         np.testing.assert_allclose(targets.width_mm, [110., 55., 44., 0.])
         np.testing.assert_array_equal(targets.closed, [False, False, True, True])
-        actions[0, :2] /= 2
+        actions[0, 0] = 1.
         self.assertPoseClose(targets.tcp[0], decoder.convert(PANDA_RESET, actions).tcp[0])
         for invalid in (np.zeros(6), np.zeros(7), PANDA_RESET * np.nan):
             with self.assertRaises(ValueError):

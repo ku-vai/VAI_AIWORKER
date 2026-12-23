@@ -21,13 +21,13 @@ class SimulationTest(unittest.TestCase):
             np.testing.assert_array_equal(sim.joints(), q)
             self.assertAlmostEqual(sim.width_mm(), 75.)
             xyz, rot = sim.pose()
+            goal = xyz + [.15, 0, 0], Rotation.from_rotvec([0, 0, .8]) * rot
             for _ in range(15):
-                sim.step((xyz + [.5, 0, 0], Rotation.from_rotvec([0, 0, 1.]) * rot), True)
+                sim.step(goal, True)
             self.assertAlmostEqual(sim._data.time, 1., places=2)
             position, orientation = sim.pose()
-            self.assertGreater(position[0], xyz[0])
-            self.assertLess(np.linalg.norm(position - xyz), .10)
-            self.assertLess((orientation * rot.inv()).magnitude(), .60)
+            self.assertLess(np.linalg.norm(position - goal[0]), .005)  # .15 m within a second
+            self.assertLess((orientation * goal[1].inv()).magnitude(), .02)
             self.assertLess(sim.width_mm(), .5)
             sim.step(sim.pose(), False)
             self.assertGreater(sim.width_mm(), 0.)
@@ -69,7 +69,10 @@ class SimulationTest(unittest.TestCase):
             x, y, z = BLOCK_START_M
 
             def move(height, closed, steps):
-                for _ in range(steps):
+                begin = sim.pose()[0]
+                for part in np.linspace(0, 1, steps + 1)[1:]:
+                    sim.step((begin + part * ([x, y, height] - begin), rot), closed)
+                for _ in range(8):  # let the arm catch up
                     sim.step(([x, y, height], rot), closed)
 
             move(.40, False, 30)
@@ -103,7 +106,7 @@ class SimulationTest(unittest.TestCase):
         for position, surface in (((.05, .40), TABLE_TOP_M), ((.42, .40), 0.)):
             with self.subTest(surface=surface), Simulation() as sim:
                 rot = sim.pose()[1]
-                for height in (.45, .10):
+                for height in (.45, surface + .17):  # 2 cm below contact
                     for _ in range(120):
                         sim.step(([*position, height], rot), False)
                 for side in ("left", "right"):

@@ -1,4 +1,4 @@
-"""Virtual Panda geometry, TCP speed limits and joint limits of the converters."""
+"""Virtual Panda geometry, scale and joint limits of the converters."""
 
 import unittest
 
@@ -60,18 +60,20 @@ class ConversionLimitsTest(unittest.TestCase):
         self.assertPose(self.preview(measured, np.zeros((1, 8)))[0], measured)
         np.testing.assert_allclose(self.to_panda.joint_position(measured), q)
 
-    def test_every_step_is_limited_and_stops_immediately(self):
-        actions = np.random.default_rng(7).uniform(-2, 2, size=(15, 8))
-        actions[-1] = 0.
+    def test_the_whole_commanded_motion_is_kept(self):
+        actions = np.random.default_rng(7).uniform(-1, 1, size=(15, 8))
+        actions[-1, :7] = 0.
         preview = self.preview(self.start, actions)
         self.assertEqual(len(preview), len(actions))
-        self.assertEqual(DROID_HZ, 15)
-        previous = self.start
-        for xyz, rotation in preview:
-            self.assertLessEqual(np.linalg.norm(xyz - previous[0]) * DROID_HZ, .1 + 1e-10)
-            self.assertLessEqual((rotation * previous[1].inv()).magnitude() * DROID_HZ, .6 + 1e-10)
-            previous = xyz, rotation
+        q = self.to_panda.joint_position(self.start) + .2 * actions[:, :7].sum(axis=0)
+        self.assertPose(preview[-1], self.to_ur5e.pose(q), 1e-6)
         self.assertPose(preview[-1], preview[-2])
+        self.assertGreater(np.linalg.norm(preview[0][0] - self.start[0]) * 15, .1)  # faster than teleoperation
+
+    def test_fast_joints_are_clipped_one_by_one_as_in_openpi(self):
+        fast, clipped = np.zeros((2, 1, 8))
+        fast[0, :2], clipped[0, :2] = (2., .5), (1., .5)
+        self.assertPose(self.preview(self.start, fast)[0], self.preview(self.start, clipped)[0])
 
     def test_joint_limits_stop_rotation(self):
         actions = np.zeros((80, 8))

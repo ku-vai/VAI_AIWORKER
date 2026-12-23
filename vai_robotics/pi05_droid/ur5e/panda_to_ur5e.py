@@ -4,9 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from vai_robotics.ur5e.controllers import MAX_ANGULAR_SPEED, MAX_LINEAR_SPEED
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
-from .. import DROID_HZ
 from .kinematics import PANDA_HIGH, PANDA_LOW, RAD_PER_ACTION, PandaFrame, _forward, _pose
 
 
@@ -24,6 +22,7 @@ class UR5eTargets:
 
     tcp: list
     width_mm: np.ndarray
+    motion: np.ndarray  # the virtual Panda's last joint step in radians
 
     @property
     def closed(self):
@@ -37,8 +36,11 @@ class PandaToUR5e(PandaFrame):
         point, hand = _forward(_joints(joint_position))
         return self._offset + self._base.apply(point), self._base * hand * self._tool
 
-    def convert(self, joint_position, actions, *, measured_tcp=None):
-        """Integrate an (N, 8) DROID chunk at 15 Hz, bounding TCP speed at every step.
+    def convert(self, joint_position, actions, *, measured_tcp=None, response=(1., 0.), motion=0.):
+        """Integrate an (N, 8) DROID chunk at 15 Hz. Only the Panda's joint limits cut it off.
+
+        The default response reaches every joint target. FRANKA_RESPONSE moves like DROID's robot instead,
+        starting with the joint step `motion` that the previous chunk ended with.
 
         Supply the measured TCP corresponding to the policy state to cancel IK residuals.
         No hardware interface is opened or commanded.
@@ -53,24 +55,13 @@ class PandaToUR5e(PandaFrame):
             xyz, orientation = _pose(measured_tcp)
             offset = xyz - self._base.apply(point)
             tool = (self._base * hand).inv() * orientation
+        pull, momentum = response
         trajectory = []
         for velocity in actions[:, :7]:
-            # DROID scales all axes together when a normalized speed exceeds one.
-            delta = RAD_PER_ACTION * (velocity / max(1., np.abs(velocity).max()))
-            delta = np.clip(q + delta, PANDA_LOW, PANDA_HIGH) - q
-            # Shorten the joint step itself so a later zero action never catches up
-            # to a previous target that exceeded the UR speed limit.
-            for _ in range(8):
-                new_point, new_hand = _forward(q + delta)
-                step = new_point - point
-                turn = new_hand * hand.inv()
-                ratio = DROID_HZ * max(np.linalg.norm(step) / MAX_LINEAR_SPEED,
-                                       turn.magnitude() / MAX_ANGULAR_SPEED)
-                if ratio <= 1.:
-                    break
-                delta *= .999 / ratio
-            else:
-                raise ValueError("Cannot satisfy UR TCP speed limits for the Panda step")
-            q, point, hand = q + delta, new_point, new_hand
+            # OpenPI's DROID runner clips each normalized joint speed to one.
+            step = pull * RAD_PER_ACTION * np.clip(velocity, -1, 1) + momentum * motion
+            previous, q = q, np.clip(q + step, PANDA_LOW, PANDA_HIGH)
+            motion = q - previous
+            point, hand = _forward(q)
             trajectory.append((offset + self._base.apply(point), self._base * hand * tool))
-        return UR5eTargets(trajectory, OPEN_WIDTH_MM * (1. - np.clip(actions[:, 7], 0., 1.)))
+        return UR5eTargets(trajectory, OPEN_WIDTH_MM * (1. - np.clip(actions[:, 7], 0., 1.)), motion)

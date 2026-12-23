@@ -61,16 +61,18 @@ class TaskLine:
         self.selected = False
 
 
-def _request(**message):
+def request(**message):
     print(json.dumps(message), flush=True)
 
 
-class _App:
+class App:
     """Run entered tasks repeatedly, or show one given run and replay it."""
+
+    objects = True  # show the table and block of the simulation
 
     def __init__(self, task, *, interactive):
         self.interactive = interactive
-        self.model = build_model()
+        self.model = build_model(objects=self.objects)
         self.data = mujoco.MjData(self.model)
         glfw.window_hint(glfw.SAMPLES, 4)
         width, height = glfw.get_video_mode(glfw.get_primary_monitor()).size
@@ -131,14 +133,14 @@ class _App:
             self.waiting = True
         else:
             self.state, self.next_step = "starting", 0.
-        _request(run=task)
+        request(run=task)
 
     def stop(self):
         if self.busy:
             if self.state != "loading":
                 self.state = "idle"
             self.waiting, self.note, self.next_step = False, "Stopped.", 0.
-            _request(stop=True)
+            request(stop=True)
 
     def receive(self, message):
         event = message["event"]
@@ -168,7 +170,8 @@ class _App:
             self.state = "replay"
         return bool(self.frames)
 
-    def replay(self):
+    def update(self):
+        """Advance whatever moves without a message."""
         if self.state == "replay" and not self.paused and time.monotonic() >= self.next_step:
             self._show(*self.frames[self.frame])
             self.frame = (self.frame + 1) % len(self.frames)
@@ -209,7 +212,15 @@ class _App:
         elif part == "field":
             self.line.select_all()
         elif part == "button":
-            self.stop() if self.busy else self.submit()
+            self._press_button()
+        else:
+            self._press_other(part)
+
+    def _press_other(self, part):
+        """React to buttons that only some windows have."""
+
+    def _press_button(self):
+        self.stop() if self.busy else self.submit()
 
     def _on_move(self, _, x, y):
         dx, dy = x - self._cursor[0], y - self._cursor[1]
@@ -238,10 +249,10 @@ class _App:
             return f"{'PAUSED' if self.paused else 'REPLAY'}     {step / DROID_HZ:.1f} s     P: pause or resume"
         return f"{self.note}     Enter: run from the start position".strip()
 
-    def _button(self):
+    def _buttons(self):
         if not self.interactive:
-            return "" if self.state != "replay" else "PLAY" if self.paused else "PAUSE"
-        return "STOP" if self.busy else "RUN AGAIN" if self.line.text.strip() == self.last_task else "RUN"
+            return "" if self.state != "replay" else "PLAY" if self.paused else "PAUSE",
+        return "STOP" if self.busy else "RUN AGAIN" if self.line.text.strip() == self.last_task else "RUN",
 
     def _draw(self, name, key, x, y, build):
         """Draw an RGB image at a top-left pixel position, rebuilding it only when its key changes."""
@@ -254,14 +265,19 @@ class _App:
         mujoco.mjr_rectangle(area, 0, 0, 0, 1)
         mujoco.mjr_drawPixels(pixels, None, area, self.context)
 
+    def _draw_scene(self, width, height):
+        self._draw_model(mujoco.MjrRect(0, 0, width, height))
+
+    def _draw_model(self, area):
+        mujoco.mjv_updateScene(self.model, self.data, self.options, None, self.camera,
+                               mujoco.mjtCatBit.mjCAT_ALL, self.scene)
+        mujoco.mjr_render(area, self.scene, self.context)
+
     def render(self):
         width, height = glfw.get_framebuffer_size(self.handle)
         if min(width, height) < 100:
             return  # minimized
-        mujoco.mjv_updateScene(self.model, self.data, self.options, None, self.camera,
-                               mujoco.mjtCatBit.mjCAT_ALL, self.scene)
-        mujoco.mjr_render(mujoco.MjrRect(0, 0, width, height), self.scene, self.context)
-
+        self._draw_scene(width, height)
         panel_width, panel_height = panel_size(width, height)
         obs = self.observation
         if obs:
@@ -269,24 +285,26 @@ class _App:
                        lambda: draw_observation(obs, width, height))
         scale = min(1.5, max(.65, height / 1440))
         bar_width, bar_height = width - panel_width - 36, round(BAR_HEIGHT * scale)
-        status, button = self._status(), self._button()
+        status, buttons = self._status(), self._buttons()
 
         def build():
-            image, field, push = draw_task_bar(self.line, status, button, bar_width, scale,
-                                               editable=self.interactive)
-            self._bar_parts = dict(field=field, button=push, background=(0, 0, bar_width, bar_height))
+            image, field, places = draw_task_bar(self.line, status, buttons, bar_width, scale,
+                                                 editable=self.interactive)
+            # Later buttons are looked up as button1, button2 and so on.
+            names = ["button", *(f"button{i}" for i in range(1, len(places)))]
+            self._bar_parts = dict(zip(names, places), field=field, background=(0, 0, bar_width, bar_height))
             return image
 
         self._bar_origin = 12, height - bar_height - 12
-        self._draw("bar", (self.line.text, self.line.cursor, self.line.selected, status, button, bar_width, scale),
+        self._draw("bar", (self.line.text, self.line.cursor, self.line.selected, status, buttons, bar_width, scale),
                    *self._bar_origin, build)
         glfw.swap_buffers(self.handle)
 
 
-def main(options):
+def main(options, make_app=App):
     if not glfw.init() or not glfw.get_primary_monitor():
         raise SystemExit("The MuJoCo window requires an active desktop display.")
-    app = _App(**json.loads(options))
+    app = make_app(**json.loads(options))
     messages = Queue(maxsize=DROID_HZ)  # Keep the policy at most about a second ahead of the picture.
     pipe = os.dup(sys.stdin.fileno())
 
@@ -311,7 +329,7 @@ def main(options):
                     app.receive(message)
                 elif app.interactive or not app.start_replay():
                     return  # The policy process has ended.
-            app.replay()
+            app.update()
             app.render()
     finally:
         app.close()

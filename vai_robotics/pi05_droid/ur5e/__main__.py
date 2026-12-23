@@ -1,17 +1,18 @@
-"""Run pi05_droid with MuJoCo or preview it from read-only UR5e feedback."""
+"""Run pi05_droid in MuJoCo, preview it from UR5e feedback, or move the real robot."""
 
 import argparse
 from contextlib import ExitStack
 import os
+import secrets
 from pathlib import Path
-
-import numpy as np
 
 from .. import DROID_HZ, HORIZON
 from ..policy import connect_policy
-from .hardware import feedback
+from .experiment import Experiment
+from .hardware import connect, feedback
+from .kinematics import FRANKA_RESPONSE
 from .recording import RunRecorder
-from .rig import SIM_RIG
+from .rig import YAW_DEG
 from .runner import ShadowRobot, SimRobot, pose_values, run_policy, run_tasks
 from .window import open_window
 
@@ -31,17 +32,18 @@ def parse_args(argv=None):
                          help="open a window to type tasks and run them repeatedly with the model kept loaded")
     check = commands.add_parser("check", help="read only UR5e and RG2 feedback and both cameras")
     shadow = commands.add_parser("shadow", help="preview real observations in MuJoCo without motion commands")
-    for runner in (sim, shadow):
+    real = commands.add_parser("real", help="move the real robot from a window with START, STOP and RESET")
+    real.add_argument("--record-dir", type=Path, default=Path("logs/ur5e"),
+                      help="every run is saved to a new directory in here, default %(default)s")
+    for runner in (sim, shadow, real):
         runner.add_argument("--prompt", default="Move the gripper above the red block.")
         runner.add_argument("--port", type=int, help="reuse a localhost OpenPI server instead of loading locally")
-        runner.add_argument("--chunks", type=int, help="predictions per run, default 1 or 38 (20 s) with --interactive")
+        runner.add_argument("--seed", type=int, help="seed of the policy's action noise, default a new one per start")
+    for runner in (sim, shadow):
+        runner.add_argument("--chunks", type=int, help="predictions per run, default 1, or 75 (600 steps, 40 s) with --interactive")
         runner.add_argument("--horizon", type=int, default=8, help="steps to simulate per 15-step prediction")
         runner.add_argument("--output", type=Path, help="new directory for JSONL and simulated MP4 preview")
-    yaw_help = "rotation from Panda to UR base axes, which has to match the cameras"
-    sim.add_argument("--yaw-deg", type=float, default=SIM_RIG.yaw_deg, help=f"{yaw_help}, default %(default)g")
-    for runner in (shadow, convert):  # The cameras of a real robot are not known here.
-        runner.add_argument("--yaw-deg", type=float, required=True, help=f"{yaw_help}, see the README")
-    for reader in (check, shadow):
+    for reader in (check, shadow, real):
         reader.add_argument("--robot-ip", required=True)
         reader.add_argument("--gripper-ip", required=True)
         reader.add_argument("--front", help="front ZMQ endpoint, paired with --wrist")
@@ -53,15 +55,18 @@ def parse_args(argv=None):
         parser.error("Specify a valid TCP port.")
     if args.mode in ("sim", "shadow"):
         if args.chunks is None:
-            args.chunks = 38 if getattr(args, "interactive", False) else 1
+            args.chunks = 75 if getattr(args, "interactive", False) else 1
         if args.chunks < 1 or not 1 <= args.horizon <= HORIZON:
             parser.error("Expected positive chunks and a horizon of 1–15.")
+    if args.mode in ("sim", "shadow", "real"):
+        if args.seed is not None and (args.port is not None or not 0 <= args.seed < 2 ** 32):
+            parser.error("Expected a seed from 0 to 4294967295, without --port. A server keeps its own noise.")
+        if args.seed is None and args.port is None:
+            args.seed = secrets.randbits(32)
         if not args.prompt.strip():
             parser.error("Specify a nonempty prompt.")
-    if args.mode in ("sim", "shadow", "convert"):
-        if not np.isfinite(args.yaw_deg):
-            parser.error("Specify a finite yaw.")
-        if args.output and args.output.exists():
+    if args.mode in ("sim", "shadow", "real", "convert"):
+        if getattr(args, "output", None) and args.output.exists():
             parser.error(f"Choose a new output directory. {args.output} already exists.")
     return args
 
@@ -69,25 +74,63 @@ def parse_args(argv=None):
 def _convert(args):
     from .dataset import export_dataset
 
-    episodes, frames = export_dataset(args.source, args.output, yaw_deg=args.yaw_deg,
+    episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG,
                                       front=args.front, wrist=args.wrist)
     print(f"Saved {episodes} episodes and {frames} DROID frames at {DROID_HZ} Hz to {args.output}")
 
 
-def _feedback(args):
-    return feedback(args.robot_ip, args.gripper_ip, front=args.front, wrist=args.wrist,
-                    front_serial=args.front_serial, wrist_serial=args.wrist_serial)
+def _cameras(args, experiment):
+    return dict(front=args.front, wrist=args.wrist, front_serial=args.front_serial, wrist_serial=args.wrist_serial,
+                wrist_exposure_ms=experiment.wrist_exposure_ms)
 
 
 def _check(args):
-    with _feedback(args) as read:
+    with feedback(args.robot_ip, args.gripper_ip, **_cameras(args, Experiment.load())) as read:
         obs = read()
     print("Receive only | UR5e q (rad)", obs.joints, "| TCP", pose_values(obs.pose))
     print("RG2 (mm)", obs.width_mm, "| RGB", {k: v.shape for k, v in obs.images.items()})
 
 
+def _load_policy(args, resources):
+    if args.port is not None:
+        return resources.enter_context(connect_policy(args.port))
+    from ..serve import load_policy
+
+    print("Noise seed", args.seed)
+    return load_policy(args.seed).infer
+
+
+def _run_real(args):
+    os.environ.setdefault("MUJOCO_GL", "osmesa")  # before MuJoCo is imported
+    from vai_robotics.ur5e.initial_pose import InitialPoseReturn
+    from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
+
+    from .real_session import Limits, RealSession
+    from .recording import RealRecorder
+
+    experiment = Experiment.load()
+    limits = Limits(experiment.min_z_mm / 1000, experiment.reach_mm / 1000)
+    with ExitStack() as resources:
+        arm, gripper, cameras = resources.enter_context(connect(
+            args.robot_ip, args.gripper_ip, force_n=experiment.gripper_force_n, open_width_mm=OPEN_WIDTH_MM,
+            max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), **_cameras(args, experiment)))
+        window = resources.enter_context(open_window(args.prompt, interactive=True, module="real_window_app"))
+        settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed} | experiment.record()
+        print("Settings", settings)
+        recorder = resources.enter_context(RealRecorder(args.record_dir.resolve(), settings))
+        session = resources.enter_context(RealSession(
+            arm, gripper, cameras, window, yaw_deg=YAW_DEG, chunks=experiment.predictions,
+            horizon=experiment.steps_per_prediction, limits=limits,
+            fingertip_offset_m=experiment.fingertip_offset_mm / 1000, use_gripper=experiment.use_gripper,
+            reset_deg=experiment.initial_joints_deg, recorder=recorder, pose_file=InitialPoseReturn.settings_path(args.robot_ip)))
+        print(f"Connected. TCP {session.tool_length_mm:.0f} mm from the flange, fingertips "
+              f"{experiment.fingertip_offset_mm:g} mm further, reset pose at (mm) "
+              f"{(1000 * session.reset_pose[0]).round()}. The robot moves only after START or RESET.")
+        session.serve(_load_policy(args, resources))
+
+
 def _run_policy(args):
-    options = dict(yaw_deg=args.yaw_deg, chunks=args.chunks, horizon=args.horizon)
+    options = dict(yaw_deg=YAW_DEG, chunks=args.chunks, horizon=args.horizon)
     with ExitStack() as resources:
         window = None
         if args.mode == "sim" and (args.viewer or args.interactive):
@@ -95,17 +138,15 @@ def _run_policy(args):
         os.environ.setdefault("MUJOCO_GL", "osmesa")  # before MuJoCo is imported
         from .simulation import Simulation
 
-        if args.port is None:
-            from ..serve import load_policy
-
-            infer = load_policy().infer
-        else:
-            infer = resources.enter_context(connect_policy(args.port))
+        infer = _load_policy(args, resources)
         if args.mode == "sim":
             robot = SimRobot(resources.enter_context(Simulation()))
         else:
+            experiment = Experiment.load()
+            options["fingertip_offset_m"] = experiment.fingertip_offset_mm / 1000
             sim = resources.enter_context(Simulation(objects=False))
-            robot = ShadowRobot(sim, resources.enter_context(_feedback(args)))
+            read = resources.enter_context(feedback(args.robot_ip, args.gripper_ip, **_cameras(args, experiment)))
+            robot = ShadowRobot(sim, read)
         if window and window.interactive:
             run_tasks(robot, infer, window, output=args.output, **options)
             return
@@ -116,7 +157,7 @@ def _run_policy(args):
 
 
 def run(args):
-    {"convert": _convert, "check": _check}.get(args.mode, _run_policy)(args)
+    {"convert": _convert, "check": _check, "real": _run_real}.get(args.mode, _run_policy)(args)
 
 
 def main(argv=None):

@@ -62,6 +62,36 @@ class RealSenseTest(unittest.TestCase):
             self.assertEqual(cameras.fps["front"], 15)
             self.assertEqual(cameras.serials["front"], "G")
 
+    def test_wrist_exposure_is_fixed_and_returned_to_automatic(self):
+        option = self.rs.option
+        front, wrist = (device.first_depth_sensor.return_value.set_option for device in self.devices[::-1])
+        with RealSenseCameras(wrist_exposure_ms=33):
+            self.assertEqual([call.args for call in wrist.call_args_list], [
+                (option.enable_auto_exposure, 0), (option.exposure, 33000), (option.gain, 16)])
+        wrist.assert_called_with(option.enable_auto_exposure, 1)
+        front.assert_not_called()
+
+    def test_reopens_after_a_disconnect_with_the_same_settings(self):
+        option = self.rs.option
+        with RealSenseCameras(wrist_exposure_ms=33) as cameras:
+            self.front.stop.side_effect = RuntimeError("No device connected")
+            self.devices[:] = [self.devices[0]]  # the front camera has not come back yet
+            with self.assertRaisesRegex(RuntimeError, "front"):
+                cameras.reopen()
+            with self.assertRaises(RuntimeError):
+                cameras.snapshot()
+            self.devices.append(device("F", "Intel RealSense D435I", "3.2"))
+            front, wrist = Mock(), Mock()
+            for pipe in (front, wrist):
+                pipe.wait_for_frames.side_effect = [frame(1, self.rgb), frame(2, self.rgb)]
+            self.rs.pipeline.side_effect = [front, wrist]
+            exposure = self.devices[0].first_depth_sensor.return_value.set_option
+            exposure.reset_mock()
+            cameras.reopen()
+            exposure.assert_any_call(option.exposure, 33000)
+            self.assertEqual(set(cameras.snapshot()), {"front", "wrist"})
+        front.stop.assert_called_once()
+
     def test_second_camera_start_failure_closes_first(self):
         self.wrist.start.side_effect = RuntimeError("Device busy")
         with self.assertRaisesRegex(RuntimeError, "wrist"), RealSenseCameras():

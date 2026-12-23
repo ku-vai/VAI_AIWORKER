@@ -1,11 +1,12 @@
 """Bridge UR5e feedback and MuJoCo targets with the DROID policy."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .. import HORIZON
 from ..policy import infer_actions, prepare_inputs
+from .kinematics import FRANKA_RESPONSE
 from .panda_to_ur5e import PandaToUR5e, UR5eTargets
 from .ur5e_to_panda import UR5eToPanda
 
@@ -50,19 +51,42 @@ class Prediction:
             yield simulation.joints().copy()
 
 
+def _along_tool(pose, distance_m):
+    xyz, rotation = pose
+    return xyz + rotation.apply([0, 0, distance_m]), rotation
+
+
 class DroidPolicy:
-    def __init__(self, infer, start_pose, prompt, *, yaw_deg, horizon=8):
+    """Observations and targets are poses of the robot's TCP.
+
+    The policy moves and tilts the hand about its fingertips. If the TCP is set above them,
+    give the distance along the tool z axis, or a tilt shifts the fingertips sideways.
+
+    The targets follow the motion of DROID's Franka under the same actions. Use one object per run.
+    The robot waits during inference, so each chunk continues with the motion the last one ended with.
+    """
+
+    def __init__(self, infer, start_pose, prompt, *, yaw_deg, horizon=8, fingertip_offset_m=0.):
         if not prompt.strip() or not 1 <= horizon <= HORIZON:
             raise ValueError("Expected a nonempty instruction and between 1 and 15 preview steps.")
+        if not np.isfinite(fingertip_offset_m):
+            raise ValueError("Expected a finite distance to the fingertips.")
         self.infer = infer
+        self._offset = fingertip_offset_m
+        start_pose = _along_tool(start_pose, self._offset)
         self.to_panda = UR5eToPanda(start_pose, yaw_deg=yaw_deg)
         self.to_ur5e = PandaToUR5e(start_pose, yaw_deg=yaw_deg)
         self.prompt = prompt.strip()
         self.horizon = horizon
+        self._motion = np.zeros(7)
 
     def predict(self, obs):
-        state = self.to_panda.state(obs.pose, obs.width_mm)
+        fingertips = _along_tool(obs.pose, self._offset)
+        state = self.to_panda.state(fingertips, obs.width_mm)
         inputs = prepare_inputs(state, obs.images, self.prompt)
         actions = infer_actions(self.infer, inputs)
-        trajectory = self.to_ur5e.convert(state[:7], actions[:self.horizon], measured_tcp=obs.pose)
+        trajectory = self.to_ur5e.convert(state[:7], actions[:self.horizon], measured_tcp=fingertips,
+                                         response=FRANKA_RESPONSE, motion=self._motion)
+        self._motion = trajectory.motion
+        trajectory = replace(trajectory, tcp=[_along_tool(pose, -self._offset) for pose in trajectory.tcp])
         return Prediction(inputs, actions, trajectory)

@@ -36,12 +36,12 @@ import base64, io
 from unittest.mock import patch
 import glfw, mujoco, numpy as np
 from PIL import Image
-from vai_robotics.pi05_droid.ur5e.window_app import _App
+from vai_robotics.pi05_droid.ur5e.window_app import App
 
 glfw.init_hint(glfw.PLATFORM, glfw.PLATFORM_NULL)
 assert glfw.init()
 glfw.window_hint(glfw.CONTEXT_CREATION_API, glfw.OSMESA_CONTEXT_API)
-window = _App("reach", interactive=True)
+window = App("reach", interactive=True)
 
 def picture():
     with patch.object(glfw, "swap_buffers"):
@@ -95,7 +95,7 @@ window.context.free()
 glfw.destroy_window(window.handle)
 
 # A given run is shown once and then repeated with the images that belong to each step.
-window = _App("reach", interactive=False)
+window = App("reach", interactive=False)
 assert not window.start_replay(), "nothing to replay yet"
 window.receive({"event": "start"})
 start = window.data.qpos.tolist()
@@ -106,18 +106,67 @@ for step in range(4):
 assert window.start_replay()
 for step in (0, 1, 2, 3, 0):
     window.next_step = 0.
-    window.replay()
+    window.update()
     assert window.data.qpos[0] == step / 10
     assert share(picture(), colours[step // 2]) > .05, "replay shows the images of another step"
 assert button_colour(picture()) == [104, 228, 199], "PAUSE is not visible"
 with patch.object(glfw, "get_cursor_pos", return_value=button_position()):
     window._on_button(None, glfw.MOUSE_BUTTON_LEFT, glfw.PRESS, 0)
 window.next_step = 0.
-window.replay()
+window.update()
 assert window.paused and window.data.qpos[0] == 0, "PAUSE does not stop the replay"
 window._on_key(None, glfw.KEY_P, 0, glfw.PRESS, 0)
-window.replay()
+window.update()
 assert window.data.qpos[0] == .1, "P does not resume the replay"
+window.close()
+"""
+
+
+# Draws the window of a real run the same way and clicks its buttons.
+_RENDER_REAL = _RENDER[:_RENDER.index("def observation")].replace("window_app import App", "real_window_app import RealApp as App") + """
+import contextlib, json
+
+def frame(name, colour):
+    data = io.BytesIO()
+    Image.new("RGB", (640, 480), colour).save(data, format="PNG")
+    return name, base64.b64encode(data.getvalue()).decode()
+
+def live(phase, images=True, error="", video=False):
+    window.receive(dict(status=dict(phase=phase, qpos=window.data.qpos.tolist(), xyz_mm=[1., 2., 3.], width_mm=None, video=video),
+                        images=dict([frame("front", (250, 0, 250)), frame("wrist", (0, 250, 250))]) if images else None,
+                        note="", camera_error=error, observation=None))
+    return picture()
+
+def click(part):
+    x0, y0, x1, y1 = window._bar_parts[part]
+    position = window._bar_origin[0] + (x0 + x1) / 2, window._bar_origin[1] + (y0 + y1) / 2
+    said = io.StringIO()
+    with patch.object(glfw, "get_cursor_pos", return_value=position), contextlib.redirect_stdout(said):
+        window._on_button(None, glfw.MOUSE_BUTTON_LEFT, glfw.PRESS, 0)
+    return [json.loads(line) for line in said.getvalue().splitlines()]
+
+def share(pixels, colour):
+    return (np.abs(pixels.astype(int) - colour).max(-1) < 3).mean()
+
+pixels = live("loading")
+assert button_colour(pixels) == [217, 88, 79], "STOP is not visible"
+assert min(share(pixels, (250, 0, 250)), share(pixels, (0, 250, 250))) > .1, "cameras are not visible"
+assert "button1" not in window._bar_parts or not click("button1"), "START works without a model"
+live("idle")
+assert click("button1") == [{"run": "reach"}] and click("button2") == [{"reset": True}]
+assert not click("button3"), "VIDEO works without a recording"
+live("idle", video=True)
+assert click("button3") == [{"video": True}]
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    window._on_key(None, glfw.KEY_ENTER, 0, glfw.PRESS, 0)
+assert not said.getvalue(), "Enter starts the robot"
+for phase in ("idle", "executing"):
+    live(phase)
+    assert click("button") == [{"stop": True}]
+assert not click("button1") and not click("button2"), "START or RESET works during a run"
+pixels = live("idle", images=False, error="stale frame")
+assert share(pixels, (250, 0, 250)) == share(pixels, (0, 250, 250)) == 0, "an old camera image is still visible"
 window.close()
 """
 
@@ -130,9 +179,10 @@ def _pipe(*args):
 class WindowTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv("MUJOCO_GL") == "osmesa", "Set MUJOCO_GL=osmesa for software rendering.")
     def test_task_bar_and_policy_images_are_visible(self):
-        result = subprocess.run([sys.executable, "-c", _RENDER], env={**os.environ, "MUJOCO_GL": "glfw"},
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for script in (_RENDER, _RENDER_REAL):
+            result = subprocess.run([sys.executable, "-c", script], env={**os.environ, "MUJOCO_GL": "glfw"},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_editing(self):
         line = TaskLine("Pick up the block.")
@@ -160,14 +210,14 @@ class WindowTest(unittest.TestCase):
     def test_bar_shows_long_and_korean_tasks(self):
         for text in ("", "Pick up the red block.", "x" * TaskLine.LIMIT, "빨간 블록을 집어"):
             for scale in (.65, 1.5):
-                image, field, button = draw_task_bar(TaskLine(text), "Finished.", "RUN AGAIN", 900, scale)
+                image, field, (button,) = draw_task_bar(TaskLine(text), "Finished.", ("RUN AGAIN",), 900, scale)
                 self.assertEqual(image.shape, (round(116 * scale), 900, 3))
                 self.assertLess(field[2], button[0])
                 self.assertLessEqual(button[2], 900)
 
     def test_requests_interrupt_a_run_and_closing_ends_the_session(self):
         script = {"ready": [{"run": "reach"}], "step": [{"stop": True}, {"run": "grasp"}], "end": []}
-        with patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-c", _PEER, json.dumps(script))):
+        with patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-c", _PEER, json.dumps(script))):
             with open_window("reach", interactive=True) as window:
                 tasks = window.tasks()
                 self.assertEqual(next(tasks), "reach")
@@ -181,7 +231,7 @@ class WindowTest(unittest.TestCase):
 
     def test_window_outlives_a_finished_run_but_not_a_failed_one(self):
         peer = "import sys; print('ready', flush=True); sys.stdin.read(); sys.exit(7)"
-        with patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-c", peer)) as spawn:
+        with patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-c", peer)) as spawn:
             with open_window("reach", interactive=False) as window:
                 process = window._process
                 self.assertTrue(window.show(np.zeros(19)))
@@ -196,7 +246,7 @@ class WindowTest(unittest.TestCase):
         environment = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
         module = "vai_robotics.pi05_droid.ur5e.window_app"
         with patch.dict(os.environ, environment, clear=True), self.assertRaisesRegex(RuntimeError, "MuJoCo window"), \
-                patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-m", module, options)), \
+                patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-m", module, options)), \
                 open_window("reach", interactive=True):
             pass
 

@@ -6,7 +6,7 @@ from io import BytesIO
 import textwrap
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .. import DROID_HZ
 
@@ -61,10 +61,25 @@ def draw_observation(obs, width, height):
     return np.asarray(panel.resize(panel_size(width, height), Image.Resampling.LANCZOS))
 
 
-def draw_task_bar(line, status, button, width, scale, *, editable=True):
-    """Return the RGB task bar with its text field and button rectangles, in pixels from its top left.
+def draw_camera(name, image, width, height, error=""):
+    """Draw a live camera image with its name, or the reason why there is none."""
+    view = Image.new("RGB", (width, height), _FIELD)
+    draw = ImageDraw.Draw(view)
+    if image is not None:
+        view.paste(ImageOps.contain(image, (width, height)))
+    size = max(11, round(height / 20))
+    text = f"{name}   {'LIVE' if image is not None else 'NO SIGNAL'}"
+    draw.rectangle((0, 0, _font(size).getlength(text) + size, 1.6 * size), fill=_DARK if image is not None else _STOP)
+    draw.text((size / 2, .8 * size), text, anchor="lm", font=_font(size), fill=_ACCENT if image is not None else _LIGHT)
+    for i, row in enumerate(textwrap.wrap(error if image is None else "", width=max(20, round(1.6 * width / size)))[:5]):
+        draw.text((size / 2, (2.6 + 1.4 * i) * size), row, font=_font(size, not row.isascii()), fill=_MUTED)
+    return np.asarray(view)
 
-    An empty button leaves its place blank.
+
+def draw_task_bar(line, status, buttons, width, scale, *, editable=True):
+    """Return the RGB task bar with the rectangles of its text field and buttons, in pixels from its top left.
+
+    Buttons are placed from the right. An empty name leaves its place blank.
     """
     px = lambda value: round(value * scale)
     bar = Image.new("RGB", (width, px(BAR_HEIGHT)), _DARK)
@@ -72,13 +87,15 @@ def draw_task_bar(line, status, button, width, scale, *, editable=True):
     draw.text((px(20), px(12)), status, fill=_MUTED, font=_font(px(20), not status.isascii()))
 
     top, bottom = px(48), px(100)
-    push = (width - px(190), top, width - px(20), bottom)
-    if button:
+    places = [(width - px(190 + 184 * i), top, width - px(20 + 184 * i), bottom) for i in range(len(buttons))]
+    for button, push in zip(buttons, places):
+        if not button:
+            continue
         draw.rounded_rectangle(push, px(8), fill=_STOP if button == "STOP" else _ACCENT)
         draw.text(((push[0] + push[2]) / 2, (top + bottom) / 2), button, anchor="mm", font=_font(px(21)),
                   fill="#ffffff" if button == "STOP" else _DARK)
 
-    field = (px(20), top, push[0] - px(14), bottom)
+    field = (px(20), top, places[-1][0] - px(14), bottom)
     draw.rounded_rectangle(field, px(8), fill=_FIELD, outline=_ACCENT if editable else None, width=max(1, px(2)))
     font = _font(px(24), not line.text.isascii())
     inner = Image.new("RGB", (field[2] - field[0] - px(28), bottom - top - px(12)), _FIELD)
@@ -94,4 +111,4 @@ def draw_task_bar(line, status, button, width, scale, *, editable=True):
     if editable:
         text.rectangle((left + caret, 0, left + caret + max(1, px(2)), inner.height), fill=_ACCENT)
     bar.paste(inner, (field[0] + px(14), top + px(6)))
-    return np.asarray(bar), field, push
+    return np.asarray(bar), field, places

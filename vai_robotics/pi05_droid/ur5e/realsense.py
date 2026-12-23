@@ -20,8 +20,9 @@ def _select(devices, role, model, serial):
 class RealSenseCameras:
     """Open a front D435i and a wrist D405, or explicitly select each by serial."""
 
-    def __init__(self, front_serial=None, wrist_serial=None):
+    def __init__(self, front_serial=None, wrist_serial=None, wrist_exposure_ms=None):
         self._requested = {"front": front_serial, "wrist": wrist_serial}
+        self._wrist_exposure_ms = wrist_exposure_ms  # None leaves automatic exposure on
         self._pipes = {}
 
     def __enter__(self):
@@ -39,7 +40,7 @@ class RealSenseCameras:
         if self.serials["front"] == self.serials["wrist"]:
             raise RuntimeError("Select two distinct RealSense serial numbers for front and wrist.")
 
-        self.fps, self._last = {}, {}
+        self.fps, self._last, self._resources = {}, {}, ExitStack()
         with ExitStack() as stack:
             pipes = {}
             for role, serial in self.serials.items():
@@ -59,6 +60,12 @@ class RealSenseCameras:
                     else:
                         break
                 stack.callback(pipe.stop)
+                if role == "wrist" and self._wrist_exposure_ms is not None:
+                    sensor = hardware[serial].first_depth_sensor()  # The D405 takes its colour image with this sensor.
+                    stack.callback(sensor.set_option, rs.option.enable_auto_exposure, 1)
+                    sensor.set_option(rs.option.enable_auto_exposure, 0)
+                    sensor.set_option(rs.option.exposure, 1000 * self._wrist_exposure_ms)
+                    sensor.set_option(rs.option.gain, 16)
                 pipes[role], self.fps[role] = pipe, fps
                 # Wait for each device to start before timing the paired observations.
                 self._read(role, pipe, 5000)
@@ -69,6 +76,14 @@ class RealSenseCameras:
     def __exit__(self, *exc):
         self._pipes.clear()
         self._resources.close()
+
+    def reopen(self):
+        """Find and start both cameras again after a USB disconnect, with the same settings."""
+        try:
+            self.__exit__()
+        except RuntimeError:
+            pass  # A device that is gone cannot be stopped.
+        self.__enter__()
 
     def _read(self, role, pipe, timeout_ms):
         try:

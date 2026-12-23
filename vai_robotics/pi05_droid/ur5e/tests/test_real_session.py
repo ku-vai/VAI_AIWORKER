@@ -1,0 +1,360 @@
+"""Run whole START, STOP and RESET sessions against a robot that exists only in memory."""
+
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread, Timer
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import av
+import numpy as np
+
+from vai_robotics.pi05_droid.ur5e.real_session import Limits, RealSession
+from vai_robotics.pi05_droid.ur5e import real_session
+from vai_robotics.pi05_droid.ur5e.recording import RealRecorder
+from vai_robotics.ur5e.real import RealUR5e
+from .fake_robot import START, FakeArm, FakeCameras, FakeGripper, FakeRTDE
+
+
+class FakeWindow:
+    """Report ten times a second like the real window, and keep what it was asked to display."""
+
+    def __init__(self):
+        self.requests, self.silent, self.shown = [], False, []
+
+    def poll(self):
+        pending, self.requests = self.requests, []
+        return pending if self.silent else [*pending, dict(alive=True)]
+
+    def live(self, status, images, **content):
+        self.shown.append((status, images, content))
+
+
+class RealSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.arm, self.gripper, self.cameras, self.window = FakeArm(), FakeGripper(), FakeCameras(), FakeWindow()
+        self.calls, self.delay, self.error, self.joint_velocity = 0, 0., None, .3
+        self.close_gripper = 0.
+
+    def infer(self, inputs):
+        self.calls += 1
+        if self.calls > 1:  # The first call is the warm-up.
+            time.sleep(self.delay)
+            if self.error:
+                raise self.error
+        chunk = np.zeros((15, 8), np.float32)
+        chunk[:, 1], chunk[:, 7] = self.joint_velocity, self.close_gripper
+        return {"actions": chunk}
+
+    def open(self, *, limits=Limits(.0, .25), chunks=2, horizon=3, **options):
+        session = RealSession(self.arm, self.gripper, self.cameras, self.window, yaw_deg=180., chunks=chunks,
+                              horizon=horizon, limits=limits, **options)
+        self.enterContext(session)
+        server = Thread(target=session.serve, args=(self.infer,))
+        server.start()
+        self.addCleanup(server.join)
+        self.addCleanup(session._closing.set)
+        self.wait(lambda: self.phase == "idle")
+        return session
+
+    @property
+    def phase(self):
+        return self.window.shown[-1][0]["phase"] if self.window.shown and self.window.shown[-1][0] else None
+
+    @property
+    def note(self):
+        return self.window.shown[-1][2]["note"]
+
+    def wait(self, condition, seconds=10.):
+        deadline = time.monotonic() + seconds
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, f"timed out: {self.window.shown[-1][2] if self.window.shown else None}"[:400])
+            time.sleep(.005)
+
+    def start(self):
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: self.arm.commands)
+
+    def assert_stopped(self, note):
+        self.wait(lambda: note in self.note)
+        self.assertFalse(self.arm.motion_enabled)
+        count = len(self.arm.commands)
+        time.sleep(.1)
+        self.assertEqual(len(self.arm.commands), count)
+
+    def test_moves_only_after_start_and_finishes(self):
+        self.open()
+        time.sleep(.1)
+        self.assertFalse(self.arm.motion_enabled or self.arm.commands)
+        self.start()
+        self.assert_stopped("Finished.")
+        self.assertEqual(self.calls, 3)
+        self.assertGreater(np.abs(self.arm.q - START).max(), .01)
+        self.assertEqual(self.gripper.driven, [])
+        status, images, content = self.window.shown[-1]
+        self.assertEqual(set(images), {"front", "wrist"})
+        self.assertTrue(any(shown[2]["observation"] for shown in self.window.shown))
+
+    def test_targets_stay_inside_the_workspace_without_jumps(self):
+        session = self.open(limits=Limits(0., .02), chunks=2, horizon=8)
+        self.start()
+        self.assert_stopped("Finished.")
+        path = np.array([xyz for _, xyz, _ in self.arm.commands])
+        self.assertLessEqual(np.abs(path - session.reset_pose[0]).max(), .02 + 1e-6)
+        self.assertGreater(np.abs(path - session.reset_pose[0]).max(), .019)
+        steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
+        self.assertLessEqual(steps.max(), .025 + 1e-6)
+
+    def test_the_whole_predicted_motion_is_executed(self):
+        self.joint_velocity = .3
+        session = self.open(limits=Limits(-1.), chunks=1, horizon=8)
+        targets = []
+        make = real_session._Trajectory
+        with patch.object(real_session, "_Trajectory", lambda start, prediction, now:
+                          targets.append(prediction.targets) or make(start, prediction, now)):
+            self.start()
+            self.assert_stopped("Finished.")
+        goal = targets[0][-1][0]
+        self.assertGreater(np.linalg.norm(goal - session.reset_pose[0]), .03)
+        self.assertLess(np.linalg.norm(self.arm.pose()[0] - goal), .005)
+
+    def test_lost_cameras_end_the_run_and_come_back_while_idle(self):
+        opened = []
+
+        def reopen():
+            opened.append(session._phase)  # the window may still show the phase before
+            if len(opened) == 1:
+                raise RuntimeError("No device connected")
+            self.cameras.error = None
+
+        self.cameras.reopen = reopen
+        with patch.object(real_session, "_CAMERA_REOPEN_S", .2):
+            session = self.open(chunks=50)
+            self.start()
+            self.cameras.error = RuntimeError("Camera front: no frame")
+            self.assert_stopped("no frame")
+            self.wait(lambda: self.window.shown[-1][1] is not None and len(opened) == 2)
+            sent = len(self.arm.commands)
+            self.window.requests.append(dict(run="reach"))
+            self.wait(lambda: len(self.arm.commands) > sent + 20)
+        self.assertEqual(opened, ["idle", "idle"])
+
+    def test_lowest_height_holds(self):
+        low = FakeArm().pose()[0][2] - .01
+        self.open(limits=Limits(low, .25), chunks=2, horizon=8)
+        self.start()
+        self.assert_stopped("Finished.")
+        heights = np.array([xyz[2] for _, xyz, _ in self.arm.commands])
+        self.assertGreaterEqual(heights.min(), low - 1e-9)
+
+    def test_stop_during_inference_discards_its_result(self):
+        self.delay = .4
+        self.open()
+        self.start()
+        self.wait(lambda: self.calls == 2)
+        self.window.requests.append(dict(stop=True))
+        self.wait(lambda: not self.arm.motion_enabled, seconds=.2)
+        self.assert_stopped("Stopped.")
+        time.sleep(.5)
+        self.assertFalse(self.arm.motion_enabled)
+        self.assertLess(np.abs(self.arm.q - START).max(), 1e-3)
+
+    def test_reset_returns_to_the_first_pose(self):
+        self.open()
+        self.start()
+        self.assert_stopped("Finished.")
+        moved = np.abs(self.arm.q - START).max()
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "At the reset pose." in self.note)
+        self.assertGreater(moved, .01)
+        self.assertLess(np.abs(self.arm.q - START).max(), 1e-6)
+        self.assertFalse(self.arm.motion_enabled)
+        times, path = zip(*self.arm.joint_commands)
+        self.assertLess(np.abs(np.diff(path, axis=0)).max(), np.deg2rad(20) * .1)
+        self.assertEqual(self.gripper.driven, [])
+
+    def test_reset_pose_can_be_given(self):
+        given = START + [.1, 0, 0, 0, 0, 0]
+        session = self.open(reset_deg=np.rad2deg(given))
+        self.assertGreater(np.linalg.norm(session.reset_pose[0] - self.arm.pose()[0]), .03)
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "At the reset pose." in self.note)
+        self.assertLess(np.abs(self.arm.q - given).max(), 1e-6)
+
+    def test_every_run_is_recorded(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        recorder = self.enterContext(RealRecorder(root, dict(yaw_deg=180.)))
+        self.open(recorder=recorder)
+        self.start()
+        self.assert_stopped("Finished.")
+        self.wait(lambda: recorder.last_video)
+        run, = root.iterdir()
+        info = json.loads((run / "run.json").read_text())
+        self.assertEqual((info["task"], info["predictions"], info["result"], info["yaw_deg"]), ("reach", 2, "Finished.", 180.))
+        records = [json.loads(line) for line in (run / "trajectory.jsonl").read_text().splitlines()]
+        self.assertEqual([record["index"] for record in records], [1, 2])
+        self.assertTrue(all((run / record["observation_image"]).is_file() for record in records))
+        states = [json.loads(line) for line in (run / "states.jsonl").read_text().splitlines()]
+        with av.open(str(recorder.last_video)) as video:
+            frames = [(frame.time, frame.to_ndarray(format="rgb24")) for frame in video.decode(video=0)]
+        self.assertGreater(len(frames), 3)
+        self.assertLessEqual(len(frames), len(states))
+        self.assertAlmostEqual(frames[-1][0], info["seconds"], delta=.4)
+        for x, colour in ((320, (200, 60, 40)), (960, (40, 90, 200))):
+            self.assertLess(np.abs(frames[-1][1][240, x].astype(int) - colour).max(), 12)
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "At the reset pose." in self.note)
+        self.assertEqual(len(list(root.iterdir())), 1)
+
+    def test_a_failing_recorder_does_not_stop_the_robot(self):
+        recorder = self.enterContext(RealRecorder(Path("/proc/no-such-directory"), {}))
+        self.open(recorder=recorder)
+        self.start()
+        self.assert_stopped("Finished.")
+        self.assertIsNone(recorder.last_video)
+
+    def test_stop_during_reset(self):
+        self.open()
+        self.arm.q = START + [.5, 0, 0, 0, 0, 0]
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: self.arm.joint_commands)
+        self.window.requests.append(dict(stop=True))
+        self.assert_stopped("Stopped.")
+        self.assertGreater(np.abs(self.arm.q - START).max(), .3)
+
+    def test_start_outside_the_workspace_is_refused(self):
+        self.open(limits=Limits(0., .05))
+        self.arm.q = START + [.5, 0, 0, 0, 0, 0]
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: "Press RESET first." in self.note)
+        self.assertFalse(self.arm.motion_enabled or self.arm.commands)
+
+    def test_reset_through_the_table_is_refused(self):
+        lowest = self.arm.pose()[0][2] - .02
+        self.open(limits=Limits(lowest, .25))
+        self.arm.q = START + [0, 1.4, 1.3, 0, 0, 0]  # Both ends are high enough, the way between them is not.
+        self.assertGreater(self.arm.pose()[0][2], lowest)
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "too low" in self.note)
+        self.assertFalse(self.arm.motion_enabled or self.arm.joint_commands)
+
+    def test_faults_stop_the_arm(self):
+        def cameras():
+            self.cameras.error = RuntimeError("Camera wrist: stale frame")
+
+        def arm():
+            self.arm.fault = RuntimeError("PROTECTIVE_STOP")
+
+        def window():
+            self.window.silent = True
+
+        def policy():
+            self.error = RuntimeError("policy server gone")
+
+        self.open(chunks=50)
+        for fail, note in ((cameras, "stale frame"), (arm, "PROTECTIVE_STOP"), (window, "window does not respond"),
+                           (policy, "policy server gone")):
+            with self.subTest(note):
+                self.arm.commands.clear()
+                self.start()
+                fail()
+                self.wait(lambda: note in self.note)
+                self.assertFalse(self.arm.motion_enabled)
+                self.cameras.error = self.arm.fault = self.error = None
+                self.window.silent = False
+                self.wait(lambda: self.phase == "idle")
+
+    def test_start_failure_is_shown(self):
+        self.arm.enable_error = RuntimeError("The robot already has an active or paused program.")
+        self.open()
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: "active or paused program" in self.note)
+        self.assertFalse(self.arm.motion_enabled)
+
+    def test_gripper_follows_the_policy_only_when_enabled(self):
+        self.close_gripper = 1.
+        self.open(use_gripper=True)
+        self.start()
+        self.assert_stopped("Finished.")
+        self.assertEqual(set(self.gripper.driven), {True})
+        self.assertGreater(self.gripper.stops, 0)
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "At the reset pose." in self.note)
+        self.assertFalse(self.gripper.driven[-1])
+
+    def test_start_waits_briefly_for_gripper_feedback(self):
+        self.open()
+        for delay, note in ((.4, "Finished."), (None, "Missing RG2 feedback")):
+            with self.subTest(delay=delay):
+                self.gripper.width_mm = None
+                if delay:
+                    timer = Timer(delay, setattr, (self.gripper, "width_mm", 110.))
+                    self.addCleanup(timer.cancel)
+                    timer.start()
+                self.start()
+                self.assert_stopped(note)
+
+    def test_closing_the_window_ends_everything(self):
+        session = self.open(chunks=50)
+        self.start()
+        self.window.requests.append(None)
+        self.wait(session._closing.is_set, seconds=.3)
+        self.wait(lambda: not self.arm.motion_enabled, seconds=.3)
+
+    def test_requests_before_the_model_is_ready_are_ignored(self):
+        ready = Event()
+        session = RealSession(self.arm, self.gripper, self.cameras, self.window, yaw_deg=180., chunks=1, horizon=1,
+                              limits=Limits(0., .25))
+        with session:
+            server = Thread(target=session.serve, args=(lambda inputs: ready.wait() and self.infer(inputs),))
+            server.start()
+            self.wait(lambda: self.phase == "loading")
+            self.window.requests.append(dict(run="reach"))
+            time.sleep(.1)
+            ready.set()
+            self.wait(lambda: self.phase == "idle")
+            time.sleep(.1)
+            self.assertFalse(self.arm.motion_enabled or self.arm.commands)
+        server.join()
+
+    def test_robot_driver_with_a_delayed_arm(self):
+        rtde = FakeRTDE()
+        self.enterContext(patch.dict(sys.modules, {
+            "rtde_receive": SimpleNamespace(RTDEReceiveInterface=rtde),
+            "rtde_control": SimpleNamespace(RTDEControlInterface=rtde)}))
+        self.arm = self.enterContext(RealUR5e("test"))
+        self.arm.MAX_POSITION_LEAD, self.arm.MAX_ANGLE_LEAD = .15, .8
+        self.open(chunks=2, horizon=8)
+        self.assertEqual(rtde.calls, [])
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: "Finished." in self.note)
+        self.assertEqual(rtde.calls[-2:], ["servoStop", "stopScript"])
+        moved = np.abs(np.array(rtde.getActualQ()) - START).max()
+        self.assertGreater(moved, .05)
+
+        self.window.requests.append(dict(reset=True))
+        self.wait(lambda: "At the reset pose." in self.note)
+        self.assertLess(np.abs(np.array(rtde.getActualQ()) - START).max(), np.deg2rad(1))
+
+        rtde.calls.clear()
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: len(rtde.calls) > 20)
+        self.window.requests.append(dict(stop=True))
+        self.wait(lambda: rtde.calls[-1] == "stopScript", seconds=.2)
+
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: rtde.calls[-1] == "tcp")
+        rtde.safety_mode = 3
+        self.wait(lambda: "PROTECTIVE_STOP" in self.note)
+        self.assertFalse(self.arm.motion_enabled)
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: "Cannot start." in self.note)
+        self.assertFalse(self.arm.motion_enabled)
+
+
+if __name__ == "__main__":
+    unittest.main()

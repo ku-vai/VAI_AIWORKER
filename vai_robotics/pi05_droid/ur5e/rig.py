@@ -24,10 +24,11 @@ class Rig:
     wrist: View     # in the flange frame
 
 
-# The top of DROID's wrist image points along Panda -X at the start pose. This wrist
-# camera has UR +X at the top, which takes a half turn.
+# The top of DROID's wrist image points along Panda -X at the start pose. The wrist cameras of
+# the simulation and of the real robot have UR +X at the top, which takes a half turn.
+YAW_DEG = 180.
 SIM_RIG = Rig(
-    yaw_deg=180.,
+    yaw_deg=YAW_DEG,
     tcp_z_m=0.,
     front=View(eye=(.70, .97, .68), look=(-.08, .26, .32), up=(0, 0, 1)),
     wrist=View(eye=(.145, 0, .015), look=(0, 0, .255), up=(1, 0, 0)),

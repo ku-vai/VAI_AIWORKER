@@ -7,14 +7,14 @@ import sys
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # Forward pre-existing robot commands without importing the adapter for model tools.
-    if argv and argv[0] in ("sim", "check", "shadow", "convert"):
+    if argv and argv[0] in ("sim", "check", "shadow", "real", "convert"):
         from .ur5e.__main__ import main as ur5e_main
 
         return ur5e_main(argv)
 
     parser = argparse.ArgumentParser(
         prog="pi05_droid", description=__doc__,
-        epilog="For sim, check, shadow and convert see python -m vai_robotics.pi05_droid.ur5e --help.",
+        epilog="For sim, check, shadow, real and convert see python -m vai_robotics.pi05_droid.ur5e --help.",
     )
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("download", help="download or verify the public checkpoint and tokenizer")

@@ -43,19 +43,24 @@ class RunnerTest(unittest.TestCase):
 
     def test_explicit_hardware_options(self):
         for options in (["sim", "--robot-ip", "robot"], ["check"], ["shadow", "--robot-ip", "robot"],
-                        ["shadow", "--robot-ip", "robot", "--gripper-ip", "gripper", "--yaw-deg", "0", "--viewer"],
-                        ["sim", "--viewer", "--interactive"], ["sim", "--chunks", "0"], ["sim", "--horizon", "16"]):
+                        ["shadow", "--robot-ip", "robot", "--gripper-ip", "gripper", "--viewer"],
+                        ["sim", "--viewer", "--interactive"], ["sim", "--chunks", "0"], ["sim", "--horizon", "16"],
+                        ["sim", "--seed", "-1"], ["sim", "--seed", "1", "--port", "8805"]):
             with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
                 cli.parse_args(options)
 
-    def test_only_the_simulation_has_a_default_yaw(self):
-        self.assertEqual(cli.parse_args(["sim"]).yaw_deg, SIM_RIG.yaw_deg)
-        for options in (["shadow", "--robot-ip", "robot", "--gripper-ip", "gripper"],
+    def test_every_start_has_its_own_seed_unless_one_is_given(self):
+        self.assertNotEqual(cli.parse_args(["sim"]).seed, cli.parse_args(["sim"]).seed)
+        self.assertEqual(cli.parse_args(["sim", "--seed", "7"]).seed, 7)
+        self.assertIsNone(cli.parse_args(["sim", "--port", "8805"]).seed)
+
+    def test_yaw_is_fixed(self):
+        self.assertEqual(SIM_RIG.yaw_deg, 180.)
+        for options in (["sim"], ["shadow", "--robot-ip", "robot", "--gripper-ip", "gripper"],
                         ["convert", "--source", "in", "--output", "new"]):
-            with self.assertRaises(SystemExit), redirect_stderr(StringIO()) as message:
-                cli.parse_args(options)
-            self.assertIn("--yaw-deg", message.getvalue())
-            self.assertEqual(cli.parse_args([*options, "--yaw-deg", "270"]).yaw_deg, 270.)
+            cli.parse_args(options)
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                cli.parse_args([*options, "--yaw-deg", "270"])
 
     def test_viewer_receives_simulated_state_and_stops_when_closed(self):
         self.assertFalse(cli.parse_args(["sim"]).viewer)
@@ -98,7 +103,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_interactive_runs_restart_the_scene_with_one_loaded_model(self):
         self.assertEqual(cli.parse_args(["sim"]).chunks, 1)
-        self.assertEqual(cli.parse_args(["sim", "--interactive"]).chunks, 38)
+        self.assertEqual(cli.parse_args(["sim", "--interactive"]).chunks, 75)
         with TemporaryDirectory() as directory, \
                 patch.object(cli, "open_window") as opened, \
                 patch("vai_robotics.pi05_droid.serve.load_policy") as load, \
@@ -152,7 +157,7 @@ class RunnerTest(unittest.TestCase):
             options = ["--robot-ip", "robot", "--gripper-ip", "gripper"]
             cli.run(cli.parse_args(["check", *options]))
             server.assert_not_called()
-            cli.run(cli.parse_args(["shadow", *options, "--yaw-deg", "90", "--chunks", "2", "--port", "8805"]))
+            cli.run(cli.parse_args(["shadow", *options, "--chunks", "2", "--port", "8805"]))
             self.assertEqual(infer.call_count, 2)
             for call in robot.call_args_list:
                 self.assertEqual(call.kwargs, {"enable_motion": False})

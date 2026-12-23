@@ -1,0 +1,45 @@
+"""Serve the official OpenPI JAX policy on loopback, independently of robot I/O."""
+
+import os
+import time
+
+from . import DROID_HZ, HORIZON
+from .download import ASSETS, CACHE, CHECKPOINT
+
+
+def load_policy():
+    """Load the public JAX checkpoint. Local inference needs no server or socket."""
+    for name, info in ASSETS.items():
+        path = CACHE / name
+        if not path.is_file() or path.stat().st_size != info["size"]:
+            raise RuntimeError(f"Missing or incomplete asset {name}. Run the download command first.")
+    os.environ["OPENPI_DATA_HOME"] = str(CACHE)
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(CACHE.parent / "jax-cache"))
+
+    try:
+        import jax
+        from openpi.policies import policy_config
+        from openpi.training import config
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"Install the local inference dependencies with uv. Missing {exc.name}.") from exc
+
+    print("Loading pi05_droid on", jax.devices(), flush=True)
+    return policy_config.create_trained_policy(config.get_config("pi05_droid"), CHECKPOINT)
+
+
+def serve(port):
+    start = time.monotonic()
+    policy = load_policy()
+    from openpi.policies import droid_policy
+    from openpi.serving.websocket_policy_server import WebsocketPolicyServer
+
+    example = droid_policy.make_droid_example()
+    for key in ("observation/joint_position", "observation/gripper_position"):
+        example[key] = example[key].astype("float32")
+    actions = policy.infer(example)["actions"]
+    if actions.shape != (HORIZON, 8):
+        raise RuntimeError(f"Unexpected policy action shape {actions.shape}")
+    print(f"pi05_droid ready in {time.monotonic() - start:.1f}s on ws://127.0.0.1:{port}")
+    WebsocketPolicyServer(policy, host="127.0.0.1", port=port,
+                          metadata={"policy": "pi05_droid", "hz": DROID_HZ}).serve_forever()

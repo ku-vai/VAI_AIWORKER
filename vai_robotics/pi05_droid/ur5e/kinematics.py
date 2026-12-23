@@ -1,0 +1,60 @@
+"""Geometry, units and frame calibration shared by both conversion directions."""
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+# DROID reset and joint_velocity_to_delta, respectively:
+# https://github.com/droid-dataset/droid/blob/main/droid/robot_env.py
+# https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py
+DEFAULT_YAW_DEG = 90.  # Panda +X along UR +Y. Not checked against the cameras of a real robot.
+# The policy steers by its images, and the top of DROID's wrist image points along Panda -X.
+# The simulated wrist camera has UR +X at the top, so that scene needs a half turn.
+SIM_YAW_DEG = 180.
+PANDA_RESET = np.deg2rad([0, -36, 0, -144, 0, 108, 0])
+RAD_PER_ACTION = 0.2
+
+# Joint frames and limits from the Panda model (metres, radians):
+# https://github.com/google-deepmind/mujoco_menagerie/blob/main/franka_emika_panda/panda.xml
+_ORIGINS = np.array([
+    [0, 0, .333], [0, 0, 0], [0, -.316, 0], [.0825, 0, 0],
+    [-.0825, .384, 0], [0, 0, 0], [.088, 0, 0],
+])
+_TWISTS = np.deg2rad([0, -90, 90, 90, -90, 90, 90])
+PANDA_LOW = np.array([-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -.0175, -2.8973])
+PANDA_HIGH = np.array([2.8973, 1.7628, 2.8973, -.0698, 2.8973, 3.7525, 2.8973])
+_HAND = Rotation.from_euler("z", -np.pi / 4)
+
+
+def _forward(q):
+    """Virtual grasp centre, with a nominal 103.4 mm offset from the hand."""
+    xyz = np.zeros(3)
+    axes = np.eye(3)
+    rotations = Rotation.from_euler("XZ", np.column_stack((_TWISTS, q))).as_matrix()
+    for origin, rotation in zip(_ORIGINS, rotations, strict=True):
+        xyz += axes @ origin
+        axes = axes @ rotation
+    return xyz + (.107 + .1034) * axes[:, 2], Rotation.from_matrix(axes) * _HAND
+
+
+def _pose(pose):
+    xyz, rotation = pose
+    xyz = np.asarray(xyz, dtype=float)
+    if xyz.shape != (3,) or not np.isfinite(xyz).all():
+        raise ValueError("Expected a finite TCP position in metres")
+    if not isinstance(rotation, Rotation) or not rotation.single or not np.isfinite(rotation.as_quat()).all():
+        raise ValueError("Expected a single finite TCP rotation")
+    return xyz, rotation
+
+
+class PandaFrame:
+    """Anchor the Panda reset to a measured UR pose. Yaw maps Panda axes into UR axes."""
+
+    def __init__(self, start_pose, *, yaw_deg=DEFAULT_YAW_DEG):
+        if not np.isfinite(yaw_deg):
+            raise ValueError("Expected a finite base yaw")
+        start, orientation = _pose(start_pose)
+        self._base = Rotation.from_euler("z", yaw_deg, degrees=True)
+        home, hand = _forward(PANDA_RESET)
+        self._offset = start - self._base.apply(home)
+        self._tool = (self._base * hand).inv() * orientation

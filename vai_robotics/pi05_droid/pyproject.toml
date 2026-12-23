@@ -1,0 +1,57 @@
+[project]
+name = "vai-pi05-droid"
+version = "0.1.0"
+description = "OpenPI pi05_droid inference, UR5e MuJoCo preview and demonstration conversion"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "av==17.0.0",
+    "ipython>=8",
+    "matplotlib>=3.9",
+    "mujoco==3.6.0",
+    "nanobind==2.13.0",
+    "networkx>=3.4",
+    "numpy>=1.26",
+    "opencv-python-headless==4.11.0.86",
+    "openpi-client",
+    "pillow>=11,<13",
+    "pyzmq>=26",
+    "scipy==1.15.3",
+    "termcolor>=2.4",
+    "websockets==15.0.1",
+]
+
+[project.optional-dependencies]
+hardware = [
+    "pymodbus==3.11.4",
+    "pyrealsense2==2.56.5.9235",
+    "ur-rtde==1.6.5",
+]
+
+[dependency-groups]
+local = ["openpi", "lerobot", "pyarrow"]
+
+[tool.uv]
+default-groups = ["local"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# ALOHA pins MuJoCo 2.x. Use just one cv2 provider for the headless renderer.
+exclude-dependencies = ["gym-aloha", "opencv-python"]
+# Match OpenPI's JAX stack and the LeRobot API used by its checkpoint loader.
+override-dependencies = ["ml-dtypes==0.4.1", "tensorstore==0.1.74"]
+constraint-dependencies = [
+    "equinox==0.12.2",
+    "optax==0.2.4",
+    "numpydantic==1.6.9",
+    "pyopengl==3.1.9",
+    "datasets==3.6.0",
+    "pyarrow==20.0.0",
+    "pandas==2.2.3",
+    "torchvision==0.22.1",
+    "torchcodec==0.4.0",
+    "rerun-sdk==0.23.1",
+]
+
+# Source archives avoid cloning the unrelated LIBERO and ALOHA submodules.
+[tool.uv.sources]
+openpi = { url = "https://github.com/Physical-Intelligence/openpi/archive/215abfb217dbac7d5f1273282331b9b1866c0479.tar.gz" }
+openpi-client = { url = "https://github.com/Physical-Intelligence/openpi/archive/215abfb217dbac7d5f1273282331b9b1866c0479.tar.gz", subdirectory = "packages/openpi-client" }
+lerobot = { git = "https://github.com/huggingface/lerobot", rev = "0cf864870cf29f4738d3ade893e6fd13fbd7cdb5" }

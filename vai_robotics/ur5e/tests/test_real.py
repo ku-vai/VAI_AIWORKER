@@ -39,6 +39,24 @@ class RealUR5eTests(unittest.TestCase):
         self.control_cls.assert_not_called()
         self.receiver.disconnect.assert_called_once()
 
+    def test_next_pose_and_joints_requires_one_new_coherent_packet(self):
+        self.receiver.getActualQ.side_effect = [[1.] * 6, [2.] * 6]
+        with RealUR5e("test") as robot:
+            # First pair straddles a packet, the retry sees one timestamp.
+            self.receiver.getTimestamp.side_effect = [1., 1., 1., 2., 2., 2., 2.]
+            (position, _), q = robot.next_pose_and_joints()
+            np.testing.assert_array_equal(position, [.3, .1, .4])
+            np.testing.assert_array_equal(q, [2.] * 6)
+        self.control_cls.assert_not_called()
+
+    def test_next_pose_and_joints_rejects_frozen_stream_after_inference(self):
+        with RealUR5e("test") as robot:
+            self.receiver.getTimestamp.return_value = 2.
+            self.clock.side_effect = [10., 10., 10.2]
+            with self.assertRaisesRegex(RuntimeError, "No fresh"):
+                robot.next_pose_and_joints()
+        self.control_cls.assert_not_called()
+
     def test_dry_view_receives_six_joints_without_control_connection(self):
         self.receiver.getActualQ.return_value = [-1.0, -1.5, 1.2, -1.5, -1.5, 0.1]
         with RealUR5e("test") as robot:

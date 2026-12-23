@@ -136,6 +136,20 @@ class RealUR5e:
         """Return controller time and TCP twist from the same RTDE packet, if available."""
         return self._feedback_sample(self._read_tcp_speed)
 
+    def next_pose_and_joints(self):
+        """Wait for a new coherent RTDE packet after a slow receive-only inference cycle."""
+        if self.motion_enabled:
+            raise RuntimeError("Blocking feedback reads require a receive-only session.")
+        self.pose()
+        start_stamp = self._timestamp
+        deadline = time.monotonic() + self.FEEDBACK_TIMEOUT
+        while time.monotonic() < deadline:
+            sample = self._feedback_sample(lambda: (self.pose(), self.joints()))
+            if sample is not None and sample[0] > start_stamp:
+                return sample[1]
+            time.sleep(.002)
+        raise StaleRobotFeedback("No fresh UR5e packet with both TCP pose and joint angles.")
+
     def _feedback_sample(self, read):
         """Retry a crossed packet once, without waiting for network input."""
         receiver = self._receive

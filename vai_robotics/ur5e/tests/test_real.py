@@ -71,6 +71,48 @@ class RealUR5eTests(unittest.TestCase):
             self.control.servoJ.assert_called_once_with(target.tolist(), 0.10, 0.25, 0.02, 0.10, 300)
         self.control.servoStop.assert_called_once()
 
+    def test_initial_pose_rejection_along_path_precedes_any_servo_command(self):
+        from vai_robotics.ur5e.initial_pose import InitialPoseReturn
+
+        home = InitialPoseReturn(fixed_deg=[-78, -90, 90, -90, -90, 0])
+        q = np.deg2rad([-90, -90, 90, -90, -90, 0])
+        self.receiver.getActualQ.return_value = q
+        self.control.isJointsWithinSafetyLimits.side_effect = [True, True, False]
+        with RealUR5e("test", enable_motion=True) as robot:
+            home.start(q, 1.)
+            for t in (1., 1.02):
+                home.advance(robot, robot.joints(), t, dry_run=False, simulation=False)
+            with self.assertRaisesRegex(RobotControlStopped, "safety limits"):
+                home.advance(robot, robot.joints(), 1.04, dry_run=False, simulation=False)
+        self.assertEqual(self.control.isJointsWithinSafetyLimits.call_count, 3)
+        self.control.servoJ.assert_not_called()
+
+    def test_initial_pose_uses_bounded_servo_commands_and_finishes_on_feedback(self):
+        from vai_robotics.ur5e.initial_pose import InitialPoseReturn
+
+        home = InitialPoseReturn(fixed_deg=[-78, -90, 90, -90, -90, 0])
+        q = np.deg2rad([-90, -90, 90, -90, -90, 0])
+        self.receiver.getActualQ.return_value = q
+
+        def follow(target, *args):
+            self.receiver.getActualQ.return_value = target
+            return True
+
+        self.control.servoJ.side_effect = follow
+        with RealUR5e("test", enable_motion=True) as robot:
+            home.start(q, 1.)
+            for i in range(150):
+                now = 1. + .02 * i
+                self.clock.return_value = self.receiver.getTimestamp.return_value = now
+                home.advance(robot, robot.joints(), now, dry_run=False, simulation=False)
+                if home.phase == "idle":
+                    break
+        self.assertIn("복귀 완료", home.message)
+        commands = np.array([call.args[0] for call in self.control.servoJ.call_args_list])
+        np.testing.assert_allclose(commands[-1], home.target)
+        self.assertLessEqual(np.max(np.abs(np.diff(commands, axis=0))) / .02, np.deg2rad(20))
+        self.control.servoStop.assert_called_once()
+
     def test_cartesian_impedance_restores_clutch_pose_after_large_external_displacement(self):
         origin = [0.3, 0.1, 0.4, 0, 0, 0]
         self.receiver.getActualTCPSpeed.return_value = [0.] * 6

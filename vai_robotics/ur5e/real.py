@@ -365,6 +365,13 @@ class RealUR5e:
             self._require_command(self._control.servoJ, target, 0.10, 0.25, self.period, 0.10, 300,
                                   reason="UR5e rejected the joint servo command.")
 
+    def check_return_waypoint(self, q):
+        """Preflight a point on the entire proposed path without a servo command."""
+        if self._joint_impedance or not self.motion_enabled:
+            raise ValueError("실기 복귀에는 RTDE 위치 제어 연결이 필요합니다. DRY RUN에서 Position Control을 선택하세요.")
+        self._check_target(self._control.isJointsWithinSafetyLimits, q.tolist(),
+                           "Initial pose path exceeds the robot's configured safety limits.", "Joint")
+
     def command_joint_impedance(self, q):
         """Update the equilibrium of the robot-side 500 Hz joint torque loop."""
         self._stop_other_mode("joint_impedance")

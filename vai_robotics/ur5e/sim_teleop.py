@@ -119,6 +119,11 @@ class SimBackend:
     def joints(self):
         return self.sim.data.qpos.copy()
 
+    def display_joints(self):
+        """Joint angles of the body displayed in the viewer, including its dry-run shadow."""
+        data = self._shadow if self._previewing else self.sim.data
+        return data.qpos.tolist()
+
     def joint_limits(self):
         lower, upper = self.sim.model.actuator_ctrlrange.T
         return lower.copy(), upper.copy()

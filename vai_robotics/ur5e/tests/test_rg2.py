@@ -4,7 +4,11 @@ import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
+from vai_robotics.ur5e.controllers import TeleopController
+from vai_robotics.ur5e.inputs import QuestInput
 from vai_robotics.ur5e.rg2 import RG2
+from vai_robotics.ur5e.teleop_session import _SessionGripper
+from vai_robotics.ur5e.tests.test_inputs import quest_frame
 
 
 class RG2Test(unittest.TestCase):
@@ -21,6 +25,38 @@ class RG2Test(unittest.TestCase):
     def press(self):
         self.gripper.update(False)
         self.gripper.update(True)
+
+    def test_quest_trigger_previews_then_drives_compute_box_only_after_a_new_press(self):
+        device = QuestInput("localhost")
+        device.receiver = Mock()
+        arm = TeleopController(Mock(), dry_run=True)
+        session = _SessionGripper(self.gripper, simulation=False, force_n=40)
+
+        def tick(seq, trigger):
+            now = 10.0 + seq / 50
+            self.clock.return_value = now
+            device.receiver.latest.return_value = quest_frame(seq, now, grip=0, trigger=trigger)
+            sample = device.read()
+            width = session.update(device, sample, dry_run=arm.dry_run,
+                                   run_switch_requested=False, monotonic=self.clock)
+            self.gripper._poll()
+            return width
+
+        tick(0, 0)
+        tick(1, 1)
+        self.assertLess(tick(2, 1), self.gripper.width_mm)
+        self.assertIn("오른손 트리거: 누름", session.status(device, 50, True))
+        self.client.write_registers.assert_not_called()
+        self.assertEqual(arm.set_mode(False, simulation=False, sample=None, device=device), "")
+        tick(3, 1)
+        tick(4, 0)
+        self.client.write_registers.assert_not_called()
+        tick(5, 1)
+        tick(6, 1)
+        tick(7, 0)
+        self.assertEqual(self.client.write_registers.call_args_list, [
+            call(0, [400, 0, 1], device_id=65), call(0, [400, 750, 1], device_id=65),
+        ])
 
     def test_recorded_target_follows_acknowledged_close_stop_and_open(self):
         self.press()

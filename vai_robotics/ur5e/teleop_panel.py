@@ -79,14 +79,17 @@ class TeleopPanel:
     _tcp_hold_active = False
     tcp_hold_stop_reason = None
     _display_sent_at = None
+    display_timed_out = False
 
     def __init__(self, *, simulation, device_name, dry_run, robot_ip=None, open_width_mm=None,
-                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_profile=None):
+                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_reverse_xy=None,
+                 quest_profile=None):
         from .rg2 import DEFAULT_OPEN_WIDTH_MM, normalize_open_width_mm
 
         if open_width_mm is None:
             open_width_mm = DEFAULT_OPEN_WIDTH_MM
         self.open_width_mm = normalize_open_width_mm(open_width_mm)
+        self.quest_reverse_xy = quest_reverse_xy
         self._process = _start_window_process(
             simulation=simulation,
             device_name=device_name,
@@ -96,6 +99,7 @@ class TeleopPanel:
             command_mode=command_mode,
             control_law=control_law,
             joint_rings=joint_rings,
+            quest_reverse_xy=quest_reverse_xy,
             quest_profile=quest_profile,
         )
         self._messages = _incoming(self._process.stdout)
@@ -154,11 +158,16 @@ class TeleopPanel:
                 self._target_event = event["target"]
             if "tcp_hold" in event:
                 self._receive_tcp_hold(event["tcp_hold"])
-            if event.get("record") in ("start", "save", "discard"):
+            if event.get("record") in ("start", "save", "discard", "home", "cancel_home", "capture_home", "session_home"):
                 # The panel permits one recording request until an explicit result arrives.
                 self._record_request = event["record"]
-            if "scale" in event:
-                self.scale = event["scale"]
+            scale = event.get("scale")
+            if _finite_number(scale) and scale >= 0.1:
+                from .teleop_types import MAX_INPUT_SCALE
+
+                self.scale = min(scale, MAX_INPUT_SCALE)
+            if type(event.get("quest_reverse_xy")) is bool and self.quest_reverse_xy is not None:
+                self.quest_reverse_xy = event["quest_reverse_xy"]
             if "open_width_mm" in event:
                 self.open_width_mm = event["open_width_mm"]
             if "rg2_mount" in event:
@@ -166,7 +175,8 @@ class TeleopPanel:
             if event.get("ack") is True:
                 self._display_sent_at = None
                 self._can_send = True
-        if display_age >= PANEL_ACK_TIMEOUT:
+        self.display_timed_out = display_age >= PANEL_ACK_TIMEOUT
+        if self.display_timed_out:
             self._tcp_hold_valid_since = now
             if self._tcp_hold_active or self._tcp_hold_event is not None:
                 self._tcp_hold_event = {"enabled": False}

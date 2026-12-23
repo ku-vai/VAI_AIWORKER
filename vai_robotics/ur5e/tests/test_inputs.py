@@ -8,9 +8,9 @@ from scipy.spatial.transform import Rotation
 from vai_robotics.ur5e.inputs import QuestInput, SpaceMouseInput
 
 
-def quest_frame(seq, now, grip, x=0.0, angle=0.0, origin=0, tracked=True):
+def quest_frame(seq, now, grip, x=0.0, angle=0.0, origin=0, tracked=True, trigger=0):
     quaternion = Rotation.from_rotvec([0, angle, 0]).as_quat().tolist()
-    hand = dict(grip=grip, trigger=0, position_m=[x, 0, 0], quaternion_xyzw=quaternion,
+    hand = dict(grip=grip, trigger=trigger, position_m=[x, 0, 0], quaternion_xyzw=quaternion,
                 valid=tracked, emulated=False)
     return dict(version=1, session_id="headset", seq=seq, origin_id=origin,
                 received_at=now, sample_time_ms=now * 1000, visibility="visible",
@@ -35,7 +35,7 @@ class QuestInputTests(unittest.TestCase):
         np.testing.assert_array_equal(first.translation, 0)
         frame = quest_frame(3, 1.03, 1, x=0.02, angle=0.12)
         moved = self.sample(frame)
-        np.testing.assert_allclose(moved.translation, [0, 0.02, 0], atol=1e-12)
+        np.testing.assert_allclose(moved.translation, [0, -0.02, 0], atol=1e-12)
         np.testing.assert_allclose(moved.rotation, [0, 0, 0.12], atol=1e-12)
         duplicate = self.sample(frame, now=1.04)
         self.assertTrue(duplicate.enabled)
@@ -47,7 +47,34 @@ class QuestInputTests(unittest.TestCase):
         regripped = self.sample(quest_frame(6, 1.28, 1, x=0.5))
         np.testing.assert_array_equal(regripped.translation, 0)
 
-    def test_ai_worker_profile_unmixes_selected_hand_without_changing_wrist_rotation(self):
+    def test_installation_direction_rotates_both_vectors_and_reanchors_on_change(self):
+        def hand_motion(seq, now):
+            frame = quest_frame(seq, now, 1)
+            frame["hands"]["right"].update(
+                position_m=[0.01, 0.02, -0.03],
+                quaternion_xyzw=Rotation.from_rotvec([0.1, 0.2, -0.3]).as_quat().tolist(),
+            )
+            return self.sample(frame)
+
+        self.sample(quest_frame(0, 1.00, 0))
+        self.sample(quest_frame(1, 1.01, 1))
+        reversed_sample = hand_motion(2, 1.02)
+        np.testing.assert_allclose(reversed_sample.translation, [0.03, -0.01, 0.02], atol=1e-12)
+        np.testing.assert_allclose(reversed_sample.rotation, [0.3, -0.1, 0.2], atol=1e-12)
+
+        with patch("time.monotonic", return_value=1.03):
+            self.device.set_reverse_xy(False)
+        self.assertIsNone(self.sample(quest_frame(3, 1.025, 0), now=1.031))
+        self.assertIsNone(hand_motion(4, 1.04))  # Grip held across the change.
+        self.assertFalse(self.sample(quest_frame(5, 1.05, 0)).enabled)
+        start = self.sample(quest_frame(6, 1.06, 1))
+        np.testing.assert_array_equal(start.translation, 0)
+        np.testing.assert_array_equal(start.rotation, 0)
+        original_sample = hand_motion(7, 1.07)
+        np.testing.assert_allclose(original_sample.translation, [-0.03, 0.01, 0.02], atol=1e-12)
+        np.testing.assert_allclose(original_sample.rotation, [-0.3, 0.1, 0.2], atol=1e-12)
+
+    def test_ai_worker_profile_unmixes_selected_hand_before_installation_rotation(self):
         from vai_robotics.ur5e.quest_calibration import PROJECT_DIR, read_profile
 
         profile = read_profile(PROJECT_DIR / "calibration/diagnostics/v1.json", real=True)
@@ -67,7 +94,7 @@ class QuestInputTests(unittest.TestCase):
                 intended = np.array([.025, -.01, .012])
                 measured = np.linalg.solve(profile["matrices"][hand], intended)
                 moved = packet(2, 1, self.device.mapper.R_BQ.T @ measured)
-                np.testing.assert_allclose(moved.translation, intended, atol=1e-12)
+                np.testing.assert_allclose(moved.translation, [-.025, .01, .012], atol=1e-12)
                 np.testing.assert_allclose(moved.rotation, [0, 0, .1], atol=1e-12)
 
     def test_reference_reset_loss_and_long_receive_gap_require_release(self):
@@ -81,6 +108,63 @@ class QuestInputTests(unittest.TestCase):
         self.assertFalse(self.sample(quest_frame(7, 1.26, 0, origin=1)).enabled)
         self.assertIsNone(self.sample(quest_frame(8, 1.27, 1, origin=1, tracked=False)))
         self.assertIsNone(self.sample(quest_frame(9, 1.28, 1, origin=1)))
+
+    def test_recording_buttons_require_new_tracked_edges_on_each_controller(self):
+        def press(seq, *, a=False, x=False, y=False, left=True, origin=0):
+            frame = quest_frame(seq, 5 + seq * .02, 0, origin=origin)
+            frame["hands"]["left"] = dict(frame["hands"]["right"], valid=left)
+            frame["buttons"] = {"right": {"a": a}, "left": {"x": x, "y": y}}
+            self.sample(frame)
+            return self.device.recording_action
+
+        self.assertIsNone(press(0, a=True))
+        self.assertIsNone(press(1))
+        self.assertEqual(press(2, a=True), "home")
+        self.assertIsNone(press(2, x=True))
+        self.assertEqual(press(3, x=True), "toggle")
+        self.assertIsNone(press(4, x=True))
+        self.assertIsNone(press(5, y=True, left=False))
+        self.assertIsNone(press(6, y=True))
+        self.assertIsNone(press(7))
+        self.assertEqual(press(8, y=True), "discard")
+        self.assertIsNone(press(9, a=True, origin=1))
+        self.assertIsNone(press(10, a=True, origin=1))
+
+    def test_trigger_edges_are_independent_of_arm_grip_and_use_only_the_selected_hand(self):
+        for hand in ("right", "left"):
+            with self.subTest(hand=hand):
+                self.device = QuestInput("localhost", hand=hand)
+                self.device.receiver = Mock()
+                other = "left" if hand == "right" else "right"
+                for i, (grip, trigger, level, command) in enumerate([
+                    (0, 1, None, None), (0, 0, False, None), (0, .5, False, None),
+                    (0, .8, True, True), (1, .5, True, None), (0, 1, True, None),
+                    (0, .2, False, False), (0, 0, False, None),
+                ]):
+                    f = quest_frame(i, 1 + i / 50, grip, trigger=trigger)
+                    data = f["hands"]["right"]
+                    f["hands"] = {hand: data, other: dict(data, trigger=1-trigger)}
+                    sample = self.sample(f)
+                    self.assertIs(sample.enabled, bool(grip))
+                    self.assertIs(sample.gripper_chord, level)
+                    self.assertIs(sample.gripper_command, command)
+                    self.assertIs(sample.buttons_released, not grip and level is False)
+                    # Re-reading a sequence must use the validated cached trigger.
+                    data["trigger"] = 1-trigger
+                    duplicate = self.sample(f)
+                    self.assertIsNone(duplicate.gripper_command)
+                    self.assertIs(duplicate.gripper_chord, level)
+
+    def test_trigger_needs_another_release_after_tracking_loss_and_receive_gap(self):
+        self.sample(quest_frame(0, 1.00, 0))
+        self.assertTrue(self.sample(quest_frame(1, 1.02, 0, trigger=1)).gripper_command)
+        self.assertIsNone(self.sample(quest_frame(2, 1.04, 0, tracked=False)))
+        self.assertIsNone(self.device.gripper_chord)
+        self.assertIsNone(self.sample(quest_frame(3, 1.06, 0, trigger=1)).gripper_chord)
+        self.assertIsNone(self.sample(quest_frame(4, 1.08, 0)).gripper_command)
+        self.assertIsNone(self.sample(quest_frame(5, 1.40, 0, trigger=1)).gripper_chord)
+        self.assertIsNone(self.sample(quest_frame(6, 1.42, 0)).gripper_command)
+        self.assertTrue(self.sample(quest_frame(7, 1.44, 0, trigger=1)).gripper_command)
 
 
 def hid_report(t, button=0, x=0, y=0, pitch=0, button_event=True, motion_event=True, left=0):

@@ -28,13 +28,23 @@ python -m vai_robotics.ur5e.teleop --backend real --input spacemouse --robot-ip 
 
 1. 시뮬레이션 또는 실기 노트북에서 `DEVICE = 'quest'`와 `QUEST_HOST`를 설정한다. **Quest 작업자 보정** 셀에서 `CALIBRATE_QUEST = True`, `QUEST_PROFILE = None`으로 실행하면 UR5e에 연결하기 전에 AI Worker 수집 창이 열린다. CLI에서는 Quest 실행 명령에 `--calibrate-quest`를 추가한다.
 2. Quest Browser에서 표시된 주소를 열고 XR을 시작한다. 로봇을 바라보고 양손 컨트롤러의 grip을 놓는다. **전진·왼쪽·상승·오른쪽** 각 방향으로 양손을 함께 움직였다가 돌아온다. 방향마다 **선택 동작 5회 수집**을 누른다. 회차마다 3초 준비하고 6초간 기록한다. [AI Worker 수집 안내](../../VR_teleoperation/docs/CALIBRATION.md)
-3. 이름을 입력하고 **저장·보정 계산 후 종료**를 누른다. 20회 수집과 행렬 계산을 마치면 텔레옵이 열리고 선택한 `HAND`의 위치 보정이 적용된다. 손목 회전은 기존 회전 매핑을 사용한다.
+3. 이름을 입력하고 **저장·보정 계산 후 종료**를 누른다. 20회 수집과 행렬 계산을 마치면 텔레옵이 열리고 선택한 `HAND`의 위치 보정이 적용된다. 패널의 **앞뒤·좌우 반전 (180°)**은 보정된 이동 방향에 적용한다. 손목 회전은 기존 회전 매핑을 사용한다.
 
 다음 실행에서는 `CALIBRATE_QUEST = False`로 두고 **Input Device → 작업자 보정**에서 저장한 파일명을 선택한다. 목록에는 AI Worker와 공유하는 `VR_teleoperation/calibration/profiles/`와 `calibration/diagnostics/`의 프로필이 표시된다. 시작부터 같은 프로필을 쓰려면 `QUEST_PROFILE` 또는 CLI의 `--quest-profile`에 해당 JSON 경로를 지정한다. 기본값은 **보정 미적용**이다.
 
-DRY RUN 대기 중에는 헤드셋 연결 전에도 선택할 수 있다. SIM RUN과 REAL RUN에서는 선택한 손이 추적되고 grip과 트리거를 놓은 상태에서 변경한다. 녹화 중에는 보정을 고정한다. 패널에 적용 중인 파일명과 ID가 표시되면 grip을 놓았다 다시 잡아 조작한다.
+DRY RUN 대기 중에는 헤드셋 연결 전에도 선택할 수 있다. SIM RUN과 REAL RUN에서는 선택한 손이 추적되고 grip과 트리거를 놓은 상태에서 변경한다. 녹화·복귀 중에는 보정을 고정한다. 패널에 적용 중인 파일명과 ID가 표시되면 grip을 놓았다 다시 잡아 조작한다.
 
 ### 조작 패널
+
+SIM·REAL teleop 노트북에서 `WEB_DASHBOARD = True`로 마지막 셀을 실행하면 셀 출력에 UR5e·RG2의 3D 장면과 상태 패널이 함께 열린다. **새 탭에서 대시보드 열기**를 누르면 같은 세션을 큰 화면으로 볼 수 있다. 원격 커널을 SSH로 쓰는 경우에는 출력된 `127.0.0.1` 포트를 로컬의 같은 포트로 포워딩한다.
+
+브라우저는 접속할 때 3D 모델을 한 번 받고, 움직이는 동안 WebSocket으로 관절각 6개와 그리퍼 폭을 최대 50 Hz로 받는다. 브라우저는 표시용으로 약 35 ms 분량의 샘플을 모아 화면 주사율에 맞춰 보간한다. 새 샘플이 늦어지면 마지막 자세에서 멈추고, 1.5초 동안 수신이 끊기면 모델을 숨긴다. 상태 표와 그래프는 약 10 Hz로 갱신된다.
+
+웹 패널에서 TCP·관절 실측값과 목표값, Clutch, 녹화 상태를 확인한다. DRY RUN은 MuJoCo 미리보기 자세를, REAL RUN은 로봇에서 읽은 관절 자세를 표시한다. 실기 조작과 녹화에는 데스크톱 패널을 사용한다. 입력 장치 없이 시뮬레이션을 움직이려면 SIM 노트북에서 `DEVICE = 'sliders'`를 선택하고 웹 패널의 J1–J6 목표 각도를 바꾼다. 셀을 중단하면 해당 웹 세션도 종료된다.
+
+기존 노트북 환경에는 저장소 루트에서 `python -m pip install -r vai_robotics/requirements-dashboard.txt`로 웹 의존성을 추가한다.
+
+CLI에서는 teleop 명령에 `--web-dashboard`를 추가한다. 노트북의 `WEB_DASHBOARD = False`는 웹 화면을 끈다. 로봇이나 입력 장치 없이 화면을 확인하려면 저장소 루트에서 `python -m vai_robotics.ur5e.web_dashboard`를 실행한다. 이 데모는 번들 MuJoCo 모델을 움직이며, Ctrl+C로 종료한다.
 
 데스크톱에서 teleop을 실행하면 설정 패널이 함께 열린다. 상단에는 Clutch와 제어 루프의 현재 상태가 표시된다. **조작 준비 완료**에서 Clutch를 누르면 현재 실행 모드에 따라 **미리보기 조작 중**, **시뮬레이션 조작 중**, **실기 조작 중**으로 바뀐다. 상태 데이터가 끊기면 **상태 수신 대기**가 표시된다.
 
@@ -49,16 +59,18 @@ DRY RUN 대기 중에는 헤드셋 연결 전에도 선택할 수 있다. SIM RU
 | `Clutch release required` | 새 조작을 시작하기 전에 버튼 해제가 필요해졌다. 이미 진행 중이던 조작이 끝나면서 같은 안내가 뜨면 해당 `Holding` 이벤트에 `panel=release-clutch`가 붙는다. |
 | `Session ended` | teleop 루프 자체가 끝났다. 뒤에 패널·뷰어 종료, 인터럽트 또는 예외가 기록된다. |
 
-**DRY RUN**에서 Clutch를 누른 채 조작하면 MuJoCo의 가상 팔만 움직인다. Clutch를 놓으면 가상 팔이 기준 자세로 돌아간다. 기준은 시뮬레이션에서는 SIM RUN에 보존된 현재 관절 자세이고, 실기에서는 UR에서 읽은 현재 관절 자세다. 다음에 Clutch를 누르면 그 자세에서 새 미리보기를 시작한다. **Input Scale**은 SpaceMouse 캡이나 Quest로 지정하는 이동과 회전에 적용된다. 패널의 **Measured**와 **Target**에서 TCP 위치(mm)와 rotation vector(°)를 비교할 수 있다.
+**DRY RUN**에서 Clutch를 누른 채 조작하면 MuJoCo의 가상 팔만 움직인다. Clutch를 놓으면 가상 팔이 기준 자세로 돌아간다. 기준은 시뮬레이션에서는 SIM RUN에 보존된 현재 관절 자세이고, 실기에서는 UR에서 읽은 현재 관절 자세다. 다음에 Clutch를 누르면 그 자세에서 새 미리보기를 시작한다. 패널의 **Measured**와 **Target**에서 TCP 위치(mm)와 rotation vector(°)를 비교할 수 있다.
+
+**Input Device → Input Scale**에서 Delta 모드의 Quest·SpaceMouse 이동 및 회전 배율을 10~200%로 조절한다. 기본값은 100%다. 예를 들어 TCP Delta에서 200%로 설정하면 천천히 움직인 손의 1 cm 이동이 2 cm의 TCP 목표 이동에 해당한다. 각 제어 주기의 명령에는 속도 제한이 적용된다.
 
 - **시뮬레이션**은 **SIM RUN**으로 시작한다. 처음부터 미리보기를 열려면 `python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --dry-run`을 실행한다. 노트북에서는 `START_IN_DRY_RUN = True`로 설정한다. 실행 중에는 패널에서 모드를 바꿀 수 있다.
-- **실기**는 수신 전용 **DRY RUN**으로 시작한다. Clutch를 놓고 **REAL RUN · 실기 구동**을 누르면 실기 제어가 시작된다. 같은 MuJoCo 창에서 가상 팔이 Clutch 상태와 관계없이 UR에서 수신한 6개 관절각을 따라 움직인다. 패널에서 실측 TCP와 명령 목표를 비교할 수 있다. **DRY RUN**으로 돌아가면 서보를 정지하고 제어 연결을 해제하며, 같은 창에서 다시 조작을 미리 볼 수 있다. MuJoCo 화면은 RTDE 제어 루프와 별도 프로세스에서 그린다.
+- **실기**는 수신 전용 **DRY RUN**으로 시작한다. **REAL RUN · 실기 구동**을 누르면 실기 제어에 연결한다. Quest는 grip 상태나 추적 여부와 관계없이 전환할 수 있다. 전환 후 선택한 손의 grip이 놓인 상태로 추적되면 **조작 준비 완료**가 표시된다. 그때 grip을 누른 채 움직이면 팔이 따라가고, 놓으면 정지한다. 같은 MuJoCo 창에서 가상 팔이 Clutch 상태와 관계없이 UR에서 수신한 6개 관절각을 따라 움직인다. 패널에서 실측 TCP와 명령 목표를 비교할 수 있다. **DRY RUN**으로 돌아가면 서보를 정지하고 제어 연결을 해제하며, 같은 창에서 다시 조작을 미리 볼 수 있다. MuJoCo 화면은 RTDE 제어 루프와 별도 프로세스에서 그린다.
 
 SpaceMouse를 처음 연결하거나 세션을 다시 열었을 때 **상태 확인 대기**가 보이면 Clutch(기본 오른쪽 1번)를 한 번 눌렀다 놓는다. 두 버튼에서 모두 손을 뗀 상태로 **REAL RUN · 실기 구동**을 누른다. 패널은 전환 중이라는 문구를 표시하고, 연결되면 선택된 모드를 바꾼다. 전환에 실패하면 버튼 아래에 사유가 표시된다.
 
 모드를 바꾸면 이전 목표가 지워진다. Clutch를 놓았다가 다시 누르면 현재 위치에서 시작한다. **세션 종료** 또는 창 닫기로 종료한다. 실기에서 패널과 MuJoCo 창 없이 CLI로 조작하려면 `--no-panel`을 사용한다. 실기를 직접 제어 모드로 시작하는 기존 옵션은 `--enable-motion`이다. 시뮬레이션의 `--headless`는 두 창을 모두 생략한다.
 
-실기 뷰어 왼쪽 위의 `DRY RUN · Preview`와 `REAL RUN · Measured` 표시로 현재 화면을 구분한다. REAL RUN에서 팔은 실측 관절각을, 색깔 좌표축은 컨트롤러가 보고한 현재 TCP의 위치와 방향을 보여준다. 실기 구동 중 운전·안전 상태 검사가 실패하거나 서보 명령이 거절되면 제어 연결을 해제한다. 자세 수신이 정상이면 패널과 뷰어는 수신 전용 DRY RUN을 유지하고 패널에 중단 사유를 표시한다. 다시 구동하려면 펜던트에서 로봇 상태와 원인을 확인한 뒤 Clutch를 놓고 REAL RUN을 선택한다.
+실기 뷰어 왼쪽 위의 `DRY RUN · Preview`와 `REAL RUN · Measured` 표시로 현재 화면을 구분한다. REAL RUN에서 팔은 실측 관절각을, 색깔 좌표축은 컨트롤러가 보고한 현재 TCP의 위치와 방향을 보여준다. 실기 구동 중 운전·안전 상태 검사가 실패하거나 서보 명령이 거절되면 제어 연결을 해제한다. 자세 수신이 정상이면 패널과 뷰어는 수신 전용 DRY RUN을 유지하고 패널에 중단 사유를 표시한다. 다시 구동하려면 펜던트에서 로봇 상태와 원인을 확인한 뒤 위의 장치별 절차로 REAL RUN을 선택한다.
 
 REAL RUN에서 로봇이 목표를 허용했어도 안전 검사 응답에 150 ms 이상 걸리면 해당 목표를 폐기하고 진행 중인 servo를 정지한다. 정지와 RTDE 상태가 정상이면 패널에 검사 종류와 소요 시간이 표시된다. Clutch를 놓았다가 다시 누르면 같은 REAL RUN에서 조작을 이어갈 수 있다. Joint 링은 새로 잡는다. 실기 피드백까지 정체되면 패널은 제어 연결을 해제하고 DRY RUN에서 새 실측 자세를 기다린다. 전환 중 입력은 폐기한다.
 
@@ -159,13 +171,15 @@ python -m vai_robotics.ur5e.teleop --backend real --input spacemouse \
   --robot-ip "$ROBOT_IP" --gripper-ip "$GRIPPER_IP" --gripper-force-n 40
 ```
 
+Quest에서는 선택한 손(기본 오른손)의 **검지 트리거**를 당기면 닫히고 놓으면 열린다. 측면 grip은 팔 이동용이다. 팔을 멈춘 채 그리퍼만 조작하거나, 트리거를 누른 채 grip을 잡아 물체를 옮길 수 있다. 시작·모드 전환·추적 복구 후에는 grip과 트리거를 놓아 추적 상태를 확인한 뒤 다시 누른다. 패널의 **Input Device → Gripper**에 트리거 상태와 RG2 개도가 표시된다.
+
 SpaceMouse의 **0번과 1번을 함께 누르는 동안 그리퍼 닫힘을 요청한다**. Compact에서는 왼쪽이 0번, 오른쪽이 1번이다. TCP Delta에서 두 버튼을 누른 채 캡을 움직이면 물체를 잡은 상태로 팔을 이동할 수 있다. `--button`은 팔 Clutch 버튼 번호를 바꾼다. Gripper에는 항상 0번과 1번을 함께 사용한다.
 
 실기와 시뮬레이션 모두 `--gripper-force-n`으로 RG2 파지력을 설정한다(기본 40 N, 범위 3–40 N). 노트북에서는 `GRIPPER_FORCE_N`을 바꾼다. 예를 들어 `python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse --dry-run --gripper-force-n 40`으로 실기와 같은 설정을 미리 볼 수 있다.
 
-**DRY RUN**에서 두 버튼을 누르면 설정 파지력과 현재 개도에 해당하는 제조사 속도 곡선을 따라 가상 그리퍼가 닫힌다. 완전히 열려 있을 때는 천천히 움직이고 닫힐수록 빨라진다. 40 N에서 110 mm를 전부 닫는 데 약 1.1–1.2초, 50 mm에서 닫는 데 약 0.4초가 걸리는 모델이다. 버튼 하나를 놓으면 즉시 실물 RG2의 현재 개도 또는 보존된 SIM RUN 개도로 돌아간다. 실측값이 끊기면 마지막 기준 개도를 사용하며, 실측 이력이 없으면 110 mm에서 시작한다. [OnRobot RG2 데이터시트 3쪽의 속도 곡선](https://onrobot.com/storage/datasheets/rg2/datasheet_rg2_v1.8_en.pdf#page=3)
+**DRY RUN**에서 Quest 트리거를 당기거나 SpaceMouse의 두 버튼을 함께 누르면 설정 파지력과 현재 개도에 해당하는 제조사 속도 곡선을 따라 가상 그리퍼가 닫힌다. 완전히 열려 있을 때는 천천히 움직이고 닫힐수록 빨라진다. 40 N에서 110 mm를 전부 닫는 데 약 1.1–1.2초, 50 mm에서 닫는 데 약 0.4초가 걸리는 모델이다. 트리거 또는 SpaceMouse 버튼 하나를 놓으면 즉시 실물 RG2의 현재 개도 또는 보존된 SIM RUN 개도로 돌아간다. 실측값이 끊기면 마지막 기준 개도를 사용하며, 실측 이력이 없으면 110 mm에서 시작한다. [OnRobot RG2 데이터시트 3쪽의 속도 곡선](https://onrobot.com/storage/datasheets/rg2/datasheet_rg2_v1.8_en.pdf#page=3)
 
-**SIM RUN**과 **REAL RUN**에서는 패널의 **Open Width**를 0–110 mm 범위에서 0.1 mm 단위로 설정한다. 기본값은 75 mm다. 두 버튼을 함께 누르면 0 mm로 닫고, 하나를 놓으면 설정한 폭으로 이동한다. 값을 바꾸면 다음 열림 명령부터 적용된다. SIM RUN에서는 가상 그리퍼가 설정한 폭에 도달할 때까지 움직인다. REAL RUN에서는 Compute Box에 목표 개도와 설정 파지력을 전송하고, 패널에 실측 개도를 표시한다. DRY RUN에서 버튼을 놓으면 현재 기준 개도로 즉시 돌아간다.
+**SIM RUN**과 **REAL RUN**에서는 패널의 **Open Width**를 0–110 mm 범위에서 0.1 mm 단위로 설정한다. 기본값은 75 mm다. 트리거를 당기거나 SpaceMouse의 두 버튼을 함께 누르면 0 mm로 닫고, 트리거 또는 SpaceMouse 버튼 하나를 놓으면 설정한 폭으로 이동한다. 값을 바꾸면 다음 열림 명령부터 적용된다. SIM RUN에서는 가상 그리퍼가 설정한 폭에 도달할 때까지 움직인다. REAL RUN에서는 Compute Box에 목표 개도와 설정 파지력을 전송하고, 패널에 실측 개도를 표시한다. DRY RUN에서 버튼을 놓으면 현재 기준 개도로 즉시 돌아간다.
 
 RG2 메시는 오사카대 Harada 연구실의 모델을 사용한다. 최대 열림 명령 110 mm에서 메시의 안쪽 패드 간격은 약 104 mm다. 손가락 링크는 시각화용이다. [모델 출처와 라이선스](assets/README.md#onrobot-rg2)
 
@@ -179,8 +193,12 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse \
 ```
 
 1. **SIM RUN** 또는 **REAL RUN**을 선택하고 시연 시작 자세를 잡는다. 실기 세션의 기본 시작 모드는 **DRY RUN**이다. 녹화 설정만으로 실기 구동이나 기록이 시작되지는 않는다.
-2. 패널에서 **Record**를 누른 뒤 상태가 **Recording**으로 바뀌면 작업을 한 번 수행한다. **Save Episode**를 누르고 저장 완료를 확인한다. 다시 시연하려면 **Discard**로 현재 Episode를 버리고 **Record**를 누른다. 기본값은 6,000 Frame(50 Hz 기준 120초)에서 자동 저장하며, 이 길이는 `--record-max-seconds`로 바꾼다. 저장을 요청하기 전에 세션을 닫으면 진행 중인 Episode는 폐기된다.
+2. **Recording → Record** 또는 Quest 왼손 **X**를 누르고 **Recording**이 표시되면 시연한다. **Save Episode** 또는 **X**를 다시 누르면 저장한다. grip과 트리거를 놓으면 저장 완료 후 Initial pose로 자동 복귀한다. **Discard** 또는 왼손 **Y**는 현재 시연을 폐기한다. 기본 6,000 Frame(50 Hz 기준 120초)에 도달해 자동 저장할 때도 복귀하며, 길이는 `--record-max-seconds`로 바꾼다. 저장을 요청하기 전에 세션을 닫으면 진행 중인 Episode는 폐기된다.
 3. 같은 설정으로 **Record**와 **Save Episode**를 반복하면 동일 Dataset에 Episode가 추가된다. 기록 중 **DRY RUN**으로 돌아가거나 Command Mode 또는 Control Law를 바꾸면 전환 전까지 수집된 Frame이 하나의 Episode로 저장된다. 새 설정에서 시연을 시작할 때 **Record**를 다시 누른다.
+
+**Initial pose**의 기본값은 세션을 시작한 뒤 처음 수신한 J1–J6 실측값이다. 로봇을 원하는 자세로 이동해 버튼을 놓고 **Capture pose**를 누르면 현재 관절각을 고정한다. 캡처 자체로 로봇이 움직이지 않는다. 캡처값은 이 체크아웃의 `.cache/ur5e/initial_poses/`에 실기 IP별로 저장하며 시뮬레이션은 별도로 관리한다. **Use session pose**는 저장된 캡처를 지우고 이번 세션의 시작 자세를 선택한다. 여섯 각도를 직접 지정하려면 노트북의 `INITIAL_JOINTS_DEG` 또는 CLI의 `--initial-joints-deg J1 J2 J3 J4 J5 J6`에 도(°) 단위 값을 넣는다. 다음 실행에서 직접 지정한 값, 저장된 캡처, 세션 시작 자세 순으로 적용한다. 패널에서 현재 선택한 기준과 각도를 확인할 수 있다.
+
+수동 복귀는 오른손 **A** 한 번 또는 패널의 **Initial pose**로 요청한다. 복귀 중 **Cancel return** 또는 grip·트리거를 누르면 중단한다. 저장 후 조작 입력 해제를 기다리는 시간은 최대 2초다. 시간이 지나면 **Initial pose**로 다시 요청한다. 복귀 구간은 에피소드에서 제외된다. **DRY RUN**에서는 가상 팔로 경로를 볼 수 있고, **REAL RUN**에서는 관절별 최대 20°/s로 움직인다. 복귀 전에 MuJoCo 모델의 접촉과 관절 범위를 검사하고 실기에서는 UR에 설정된 안전 한계도 확인한다. 현장의 테이블·지그·파지 물체는 모델에 포함되지 않으므로 첫 실기 복귀 전에 이동 공간을 확인한다. 실기의 Joint Impedance 전용 제어 프로그램을 사용 중이면 DRY RUN에서 Position Control을 선택한 뒤 REAL RUN으로 전환해 복귀한다.
 
 `--record-dir` 기본값은 `datasets/ur5e`, `--record-task` 기본값은 `UR5e teleoperation`이다. 실제 Dataset 디렉터리는 `<record-dir>/<sim|real>/<command-mode>-<control-law>`다. 노트북에서는 `RECORD_DIR`, `RECORD_TASK`, `RECORD_CAMERAS`를 설정한다. 기본값은 로봇 상태와 명령만 기록한다.
 
@@ -216,7 +234,9 @@ print(frame["observation.state"], frame["observation.eef_pose"], frame["action"]
 | Quest 3 | PC와 헤드셋을 같은 네트워크에 연결한다. Quest Browser로 콘솔에 표시된 HTTPS 주소에 접속하고 인증서를 신뢰한 뒤 WebXR 세션을 시작한다. 추적이 잡힌 상태에서 로봇을 바라보고 grip을 놓아 기준 방향을 잡는다. 기본 오른손의 **측면 grip**을 누른 채 손을 옮기거나 돌린다. 왼손은 `--hand left`로 선택한다. |
 | SpaceMouse | PC에 USB 케이블이나 수신기를 연결한다. 시작할 때 **1번 버튼(Compact는 오른쪽)을 한 번 눌렀다 놓는다**. 다시 버튼을 누른 채 캡을 밀거나 비튼다. 캡 변위가 TCP 이동·회전 속도를 결정한다. 패널에서 `버튼 1: 누름`과 `버튼 1: 놓음`을 확인할 수 있다. 버튼 번호는 0부터 시작한다. 0번을 쓰려면 CLI에 `--button 0`을 추가하거나 노트북에서 `BUTTON = 0`으로 설정한다. |
 
-기본 배치에서 작업자는 로봇의 +X 쪽에서 베이스를 바라본다. 손이나 캡을 앞으로 밀면 베이스 −X, 오른쪽으로 밀면 +Y, 위로 올리면 +Z 방향이다. SIM RUN과 REAL RUN에서는 Clutch를 놓으면 그 위치에서 정지한다. 추적 소실·입력 만료 후에는 Clutch를 놓았다 다시 누른다. 종료는 `Ctrl+C` 또는 조작 패널의 **세션 종료**다.
+Quest는 **Input Device → 앞뒤·좌우 반전 (180°)** 이 켜진 상태로 시작한다. 로봇을 바라보고 기준 방향을 잡은 뒤 손을 앞으로 밀면 베이스 +X, 오른쪽으로 밀면 −Y, 위로 올리면 +Z로 움직인다. 체크를 해제하면 기존 방향(앞 −X, 오른쪽 +Y, 위 +Z)으로 조작한다. 손목 회전축에도 같은 방향 변환을 적용한다. 조작 중 설정을 바꾸면 현재 조작이 끝난다. grip을 놓았다 다시 잡으면 현재 자세에서 새 방향으로 시작한다.
+
+SpaceMouse는 캡을 앞으로 밀면 베이스 −X, 오른쪽으로 밀면 +Y, 위로 올리면 +Z 방향이다. SIM RUN과 REAL RUN에서는 Clutch를 놓으면 그 위치에서 정지한다. 추적 소실·입력 만료 후에는 Clutch를 놓았다 다시 누른다. 종료는 `Ctrl+C` 또는 조작 패널의 **세션 종료**다.
 
 공통 루프는 50 Hz에서 입력을 처리하며 TCP 목표 변화율을 최대 0.10 m/s, 0.60 rad/s로 제한한다. 실기에서는 목표와 피드백 간 거리·각도, UR이 보고한 안전 상태와 목표 도달 가능성을 검사한다. 제어 프로세스의 명령이 끊기면 UR 컨트롤러의 RTDE watchdog이 제어 프로그램을 정지시킨다.
 

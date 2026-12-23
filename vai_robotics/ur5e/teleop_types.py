@@ -6,6 +6,7 @@ import numpy as np
 
 
 INPUT_TIMEOUT = 0.15  # seconds without a valid pose or active HID report
+MAX_INPUT_SCALE = 2  # 200% of the device delta
 
 
 @dataclass(frozen=True)
@@ -22,9 +23,9 @@ class InputSample:
     translation: np.ndarray  # metres
     rotation: np.ndarray     # rotation vector, radians
     enabled: bool            # physical clutch/deadman is held
-    gripper_command: bool | None = None  # one-shot close/open on a physical chord edge
-    buttons_released: bool = True        # selected arm button and both gripper buttons are up
-    gripper_chord: bool | None = None    # observed level of SpaceMouse buttons 0 and 1
+    gripper_command: bool | None = None  # one-shot close/open on a physical input edge
+    buttons_released: bool = True        # arm clutch and gripper controls are released
+    gripper_chord: bool | None = None    # Quest trigger or SpaceMouse two-button chord
     joint_drag: JointDrag | None = None  # absolute angle of the joint selected in the viewer
 
     @classmethod

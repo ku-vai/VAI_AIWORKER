@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation
 
 from vai_robotics.ur5e.demonstrations import DemonstrationRecording
 from vai_robotics.ur5e.impedance import ImpedanceSettings
+from vai_robotics.ur5e.inputs.quest import QuestInput
 from vai_robotics.ur5e.sim_teleop import SimBackend
 from vai_robotics.ur5e.teleop_session import TeleopSession
 from vai_robotics.ur5e.teleop_types import InputSample
@@ -27,8 +28,9 @@ class RecordingSessionTest(unittest.TestCase):
         self.held = replace(self.released, enabled=True, buttons_released=False)
         self.elapsed = 0.0
 
-    def open_session(self, backend, *, simulation, dry_run=False, gripper=None):
-        recording = DemonstrationRecording(self.root, simulation=simulation, task="Lift block")
+    def open_session(self, backend, *, simulation, dry_run=False, gripper=None, **settings):
+        recording = DemonstrationRecording(self.root, simulation=simulation, task="Lift block",
+                                          initial_pose_file=self.root / "pose.json", **settings)
         self.addCleanup(recording.close)
         self.session = TeleopSession(
             self.device, backend, simulation=simulation, dry_run=dry_run, gripper=gripper,
@@ -113,6 +115,158 @@ class RecordingSessionTest(unittest.TestCase):
         self.assertAlmostEqual(abs(np.dot(quaternion, before_rotation.as_quat(scalar_first=True))), 1.0, places=6)
         np.testing.assert_allclose(frame["action"][:6], target, atol=1e-6)
         self.assertEqual(float(frame["action"][-1]), 0.0)
+        self.assertEqual(saved["return_phase"], "waiting")
+        for _ in range(100):
+            status = self.tick()
+            if status["return_phase"] == "idle":
+                break
+        self.assertIn("복귀 완료", status["return_message"])
+        self.assertEqual(len(dataset), saved["frames"])
+        np.testing.assert_allclose(backend.joints(), self.session.home.target, atol=np.deg2rad(1))
+
+    def test_panel_capture_persists_measured_pose_and_restores_this_sessions_start(self):
+        backend = self.enterContext(SimBackend(headless=True))
+        self.open_session(backend, simulation=True, dry_run=True)
+        initial = self.tick()
+        q = backend.joints()
+        q[0] += .12
+        backend.sim.data.qpos[:] = q
+        fixed = self.tick(record="capture_home")
+        self.assertEqual(fixed["pose_source"], "captured")
+        np.testing.assert_allclose(fixed["return_joints_deg"], np.rad2deg(q))
+        restarted = DemonstrationRecording(self.root, simulation=True, initial_pose_file=self.root / "pose.json")
+        self.addCleanup(restarted.close)
+        restarted.home.capture_session(np.zeros(6))
+        np.testing.assert_allclose(restarted.home.target, q)
+        restored = self.tick(record="session_home")
+        self.assertEqual(restored["pose_source"], "session")
+        np.testing.assert_allclose(restored["return_joints_deg"], initial["return_joints_deg"])
+        self.assertFalse((self.root / "pose.json").exists())
+
+    @unittest.skipUnless(find_spec("lerobot"), "Quest recording publishes a local LeRobot episode")
+    def test_quest_x_saves_before_moving_to_configured_pose(self):
+        backend = self.enterContext(SimBackend(headless=True))
+        goal = [-78., -90, 90, -90, -90, 0]
+        self.open_session(backend, simulation=True, initial_joints_deg=goal)
+        device = self.session.device = QuestInput("localhost")
+        device.receiver = Mock()
+        x_down = False
+        seq = 0
+
+        def latest():
+            nonlocal seq
+            seq += 1
+            now = time.monotonic()
+            hand = dict(valid=True, emulated=False, grip=0., trigger=0.,
+                        position_m=[0., 0., 0.], quaternion_xyzw=[0., 0., 0., 1.])
+            return dict(version=1, session_id="test", origin_id=0, seq=seq, received_at=now,
+                        sample_time_ms=now * 1000, visibility="visible", head=hand,
+                        hands={"left": hand, "right": hand},
+                        buttons={"left": {"x": x_down, "y": False}, "right": {"a": False}})
+
+        device.receiver.latest.side_effect = latest
+        self.assertEqual(self.tick()["pose_source"], "configured")
+        x_down = True
+        self.tick()
+        x_down = False
+        self.wait_for("recording")
+        self.tick()
+        x_down = True
+        saving = self.tick()
+        x_down = False
+        saved = self.wait_for("idle")
+        self.assertEqual(saved["return_phase"], "waiting")
+        self.assertGreater(abs(np.rad2deg(backend.joints()[0]) - goal[0]), 10.)
+        for _ in range(160):
+            status = self.tick()
+            if status["return_phase"] == "idle":
+                break
+        self.assertIn("복귀 완료", status["return_message"])
+        np.testing.assert_allclose(np.rad2deg(backend.joints()), goal, atol=1.)
+        dataset = self.load_dataset(saved["root"])
+        self.assertEqual(len(dataset), saving["frames"])
+        np.testing.assert_allclose(np.rad2deg(dataset[-1]["observation.state"][0]), -90., atol=.2)
+
+    def test_dry_return_and_cancel_use_only_preview_even_with_a_connected_robot(self):
+        backend = Mock()
+        backend.pose.return_value = np.array([0.4, 0.0, 0.3]), Rotation.identity()
+        backend.joints.return_value = np.deg2rad([-90., -90, 90, -90, -90, 0])
+        self.open_session(backend, simulation=False, dry_run=True,
+                          initial_joints_deg=[-82, -90, 90, -90, -90, 0])
+        self.assertEqual(self.tick(record="home")["return_phase"], "checking")
+        for _ in range(20):
+            self.tick()
+        self.assertIsNotNone(self.session.home.preview_q)
+        self.assertFalse(self.session.controller.active)
+        status = self.tick(record="cancel_home")
+        self.assertEqual(status["return_phase"], "idle")
+        self.assertIsNone(self.session.home.preview_q)
+        backend.check_return_waypoint.assert_not_called()
+        backend.command_joints.assert_not_called()
+        backend.set_motion_enabled.assert_not_called()
+
+    def test_grip_or_tracking_loss_cancels_an_active_return(self):
+        backend = self.enterContext(SimBackend(headless=True))
+        self.open_session(backend, simulation=True, initial_joints_deg=[-65, -90, 90, -90, -90, 0])
+        for reason in ("grip", "tracking"):
+            self.assertEqual(self.tick(record="home")["return_phase"], "checking")
+            for _ in range(20):
+                status = self.tick()
+            self.assertEqual(status["return_phase"], "returning")
+            if reason == "tracking":
+                self.device.read.side_effect = lambda: None
+            status = self.tick(self.held)
+            self.device.read.side_effect = None
+            self.assertEqual(status["return_phase"], "idle")
+            self.assertFalse(backend.active)
+            self.tick()
+
+    @unittest.skipUnless(find_spec("lerobot"), "Initial pose auto-return follows a committed LeRobot episode")
+    def test_duration_save_waits_for_publish_and_cancel_prevents_late_return(self):
+        from threading import Event
+        from vai_robotics.ur5e import recording
+
+        backend = self.enterContext(SimBackend(headless=True))
+        self.open_session(backend, simulation=True, max_seconds=.04)
+        publish = recording._publish
+        entered, proceed = Event(), Event()
+
+        def slow_publish(*args):
+            entered.set()
+            if not proceed.wait(8):
+                raise RuntimeError("timed out waiting to publish")
+            publish(*args)
+
+        self.enterContext(patch.object(recording, "_publish", side_effect=slow_publish))
+        self.addCleanup(proceed.set)
+        self.tick(record="start")
+        self.wait_for("recording")
+        saving = self.wait_for("saving")
+        self.assertTrue(entered.wait(3))
+        self.assertEqual(saving["return_phase"], "saving")
+        self.assertEqual(self.tick(record="cancel_home")["return_phase"], "idle")
+        proceed.set()
+        saved = self.wait_for("idle")
+        self.assertEqual(saved["episodes"], 1)
+        self.assertEqual(saved["return_phase"], "idle")
+        self.assertTrue(self.tick()["can_start"])
+
+    @unittest.skipUnless(find_spec("lerobot"), "Exercise the recording writer up to publication")
+    def test_failed_save_never_dispatches_a_return(self):
+        backend = self.enterContext(SimBackend(headless=True))
+        self.open_session(backend, simulation=True, initial_joints_deg=[-78, -90, 90, -90, -90, 0])
+        self.enterContext(patch("vai_robotics.ur5e.recording._publish", side_effect=OSError("disk full")))
+        self.tick(record="start")
+        self.wait_for("recording")
+        self.tick()
+        self.tick(record="save")
+        failed = self.wait_for("error")
+        self.assertIn("disk full", failed["message"])
+        self.assertEqual(failed["return_phase"], "idle")
+        with patch.object(backend, "command_joints", wraps=backend.command_joints) as send:
+            for _ in range(20):
+                self.tick()
+            send.assert_not_called()
 
     @unittest.skipUnless(find_spec("lerobot"), "Install the recording dependencies for the LeRobot round trip")
     def test_real_tcp_impedance_records_feedback_and_equilibrium_until_return_to_preview(self):
@@ -168,6 +322,7 @@ class RecordingSessionTest(unittest.TestCase):
         failed = self.tick(self.held)
         self.assertEqual(failed["state"], "error")
         self.assertIn("stale frame", failed["message"])
+        self.assertEqual(failed["return_phase"], "idle")
         self.assertTrue(self.session.controller.active)
         root = Path(failed["root"])
         self.assertFalse(root.exists())

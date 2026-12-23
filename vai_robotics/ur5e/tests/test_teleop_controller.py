@@ -90,6 +90,26 @@ class TeleopControllerTest(unittest.TestCase):
         self.controller.update(self.held, 2.08)
         np.testing.assert_array_equal(self.backend.command.call_args.args[0], origin)
 
+    def test_input_scale_stops_at_twofold_and_caps_fast_motion(self):
+        self.controller.update(self.rest, 0)
+        self.controller.update(self.held, .02)
+        small = InputSample(np.array([.0004, 0, 0]), np.array([0, 0, .003]), True)
+        self.controller.update(small, .04, scale=2.)
+        origin, orientation = self.backend.pose.return_value
+        xyz, rot = self.backend.command.call_args.args
+        np.testing.assert_allclose(xyz - origin, [.0008, 0, 0])
+        self.assertAlmostEqual((rot * orientation.inv()).magnitude(), .006)
+
+        self.controller.update(small, .06, scale=3.)
+        capped_xyz, capped_rot = self.backend.command.call_args.args
+        np.testing.assert_allclose(capped_xyz - xyz, [.0008, 0, 0])
+        self.assertAlmostEqual((capped_rot * rot.inv()).magnitude(), .006)
+
+        self.controller.update(self.held, .08, scale=2.)
+        next_xyz, next_rot = self.backend.command.call_args.args
+        np.testing.assert_allclose(next_xyz - capped_xyz, [.002, 0, 0])
+        self.assertAlmostEqual((next_rot * capped_rot.inv()).magnitude(), .012)
+
     def test_dry_regrip_starts_at_latest_robot_pose(self):
         controller = TeleopController(self.backend, dry_run=True)
         controller.update(self.rest, 0)

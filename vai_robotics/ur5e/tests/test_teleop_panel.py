@@ -10,6 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.ur5e.rg2 import DEFAULT_OPEN_WIDTH_MM
+from vai_robotics.ur5e.teleop import _make_panel, _parse_args
 from vai_robotics.ur5e.teleop_panel import TeleopPanel, _display_pose, _PanelWindow
 
 
@@ -45,12 +46,34 @@ class TeleopPanelTest(unittest.TestCase):
         panel.dry_button.click()
         self.assertIs(panel.take_request(), True)
 
+    def test_quest_installation_checkbox_sends_both_directions_to_the_control_loop(self):
+        args = _parse_args(["--backend", "sim", "--input", "quest", "--quest-host", "localhost"])
+        messages = Queue()
+        messages.put({"ready": True, "rg2_mount": [0, 0, 0]})
+        with patch("vai_robotics.ur5e.teleop_panel._start_window_process") as start, \
+             patch("vai_robotics.ur5e.teleop_panel._incoming", return_value=messages):
+            panel = _make_panel(args, dry_run=True)
+        with patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
+            window = _PanelWindow(**start.call_args.kwargs)
+        self.addCleanup(window.close)
+        self.assertTrue(window.reverse_xy_checkbox.isChecked())
+        self.assertIs(panel.quest_reverse_xy, True)
+        for expected in (False, True):
+            window.reverse_xy_checkbox.click()
+            messages.put(window.take_operator_events())
+            panel.poll()
+            self.assertIs(panel.quest_reverse_xy, expected)
+
     def test_sim_input_gain_tcp_units_and_window_close(self):
         panel = self.make_panel(simulation=True)
         self.assertIn("SIM RUN", panel.run_button.text())
         self.assertEqual(panel.scale, 1)
         panel.gain.setValue(35)
         self.assertAlmostEqual(panel.scale, 0.35)
+        panel.gain.setValue(200)
+        self.assertEqual(panel.scale, 2)
+        panel.gain.setValue(300)
+        self.assertEqual(panel.scale, 2)
         measured = np.array([0.1, 0.2, 0.3]), Rotation.from_euler("z", 30, degrees=True)
         panel.refresh(dry_run=True, clutch="클러치 해제", measured=_display_pose(measured), target=None)
         self.assertEqual([cell.text() for cell in panel.measured_cells[:3]], ["100.0", "200.0", "300.0"])

@@ -9,10 +9,11 @@ import time
 from PyQt5.QtCore import QCoreApplication, QEvent, QSignalBlocker, Qt, QTimer
 from PyQt5.QtGui import QFontDatabase
 from PyQt5.QtWidgets import (
-    QApplication, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QPushButton,
+    QApplication, QCheckBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QPushButton,
     QScrollArea, QSlider, QStyle, QVBoxLayout, QWidget,
 )
 
+from ..teleop_types import MAX_INPUT_SCALE
 from .admittance_editor import AdmittanceEditor
 from .impedance_editor import ImpedanceEditor
 from .recording import EpisodeControls
@@ -32,6 +33,8 @@ _STATE_LABELS = {
     "waiting-feedback": ("RTDE feedback 대기", "attention"),
     "waiting-device": ("입력 장치 연결 대기", "idle"),
     "waiting-input": ("입력 신호 대기", "idle"),
+    "checking-return": ("복귀 경로 확인 중", "attention"),
+    "returning": ("Initial pose 복귀 중", "attention"),
     "waiting-clutch": ("Clutch 확인 대기", "attention"),
     "release-clutch": ("Clutch를 놓으세요", "attention"),
     "ready": ("조작 준비 완료", "ready"),
@@ -53,7 +56,8 @@ class PanelWindow:
     """Show the active configuration until the control loop confirms a request."""
 
     def __init__(self, *, simulation, device_name, dry_run, open_width_mm, robot_ip=None,
-                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_profile=None):
+                 command_mode="eef-delta", control_law="position", joint_rings=False, quest_reverse_xy=None,
+                 quest_profile=None):
         self.app = _panel_application()
         self._simulation = simulation
         self._joint_rings = joint_rings
@@ -63,8 +67,15 @@ class PanelWindow:
         self._control_law = control_law
         self._pending_switch = None
         self._switch_request = {}
+        self.reverse_xy_checkbox = None
         self.profile_picker = None
         self._initial_profile = quest_profile
+        if quest_reverse_xy is not None:
+            self.reverse_xy_checkbox = QCheckBox("앞뒤·좌우 반전 (180°)")
+            self.reverse_xy_checkbox.setChecked(quest_reverse_xy)
+            self.reverse_xy_checkbox.setToolTip("선택 시 앞은 +X, 오른쪽은 −Y, 위는 +Z입니다. 변경 후 grip을 놓았다 다시 잡으세요.")
+            self.reverse_xy_checkbox.toggled.connect(
+                lambda enabled: self._switch_request.update(quest_reverse_xy=enabled))
         self._last_measured = None
         self._target_event = None
         self._tcp_hold_pending_at = None
@@ -227,8 +238,10 @@ class PanelWindow:
         grid.addWidget(self.tcp_hold, 3, 0, 1, 3)
         self._add_scale_control(grid, row=4)
         self._add_open_width_control(grid, row=5, width_mm=open_width_mm)
+        if self.reverse_xy_checkbox is not None:
+            grid.addWidget(self.reverse_xy_checkbox, 6, 0, 1, 3)
         layout.addLayout(grid)
-        if self._initial_profile is not None:
+        if self.reverse_xy_checkbox is not None:
             from .quest_profile import QuestProfilePicker
 
             self.profile_picker = QuestProfilePicker(layout, self._initial_profile, simulation=self._simulation)
@@ -238,8 +251,9 @@ class PanelWindow:
     def _add_scale_control(self, grid, row):
         self.gain = QSlider(Qt.Horizontal)
         self.gain.setAccessibleName("Input Scale")
-        self.gain.setRange(10, 100)
+        self.gain.setRange(10, 100 * MAX_INPUT_SCALE)
         self.gain.setValue(100)
+        self.gain.setToolTip("Delta 모드에서 이동·회전 입력에 적용합니다. 200%는 2배이며 목표 속도 제한이 적용됩니다.")
         gain_label = make_label("Input Scale", role="muted")
         gain_label.setBuddy(self.gain)
         gain_value = make_label("100%")
@@ -627,7 +641,7 @@ class PanelWindow:
         can_start_hold = ready and self._operator_state is not None and self._tcp_hold_pending_at is None
         self.tcp_hold.setEnabled(self._can_hold_tcp() and (self.tcp_hold.isChecked() or can_start_hold))
         self.tcp_hold.setToolTip("Hold the current TCP pose until switched off." if self._can_hold_tcp()
-                                 else "REAL RUN requires the physical Clutch.")
+                                 else "REAL RUN에서 팔을 움직이려면 입력 장치의 Clutch를 누르세요.")
         self.load_target.setEnabled(ready)
         self.apply_target.setEnabled(ready and (not self._absolute or self._loaded_absolute))
 

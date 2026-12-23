@@ -182,17 +182,19 @@ class _SessionGripper:
         text += f" · Grip Force (set) {self.force_n:g} N"
         if hasattr(device, "gripper_chord"):
             state = {True: "누름", False: "놓음", None: "입력 대기"}[device.gripper_chord]
-            text = f"버튼 0+1: {state} · {text}"
+            label = getattr(device, "gripper_button_label", "버튼 0+1")
+            text = f"{label}: {state} · {text}"
         return text
 
 
 class TeleopSession:
     def __init__(self, device, backend, *, simulation, dry_run, panel, gripper,
-                 gripper_force_n, command_mode, control_law, monotonic, recording=None, event_sink=None):
+                 gripper_force_n, command_mode, control_law, monotonic, recording=None, event_sink=None, dashboard=None):
         self.device = device
         self.backend = backend
         self.simulation = simulation
         self.panel = panel
+        self.dashboard = dashboard
         self.monotonic = monotonic
         self.recording = recording
         limits = None
@@ -211,7 +213,11 @@ class TeleopSession:
         self._validation_release_required = False
         self.tcp_hold = False
         self._hold_received_input = False
+        self.home = recording.home if recording is not None else None
         self.record_state = "idle"
+        self.record_frames = 0
+        self._home_deadline = 0.
+        self._home_input_seen = False
 
     def step(self, view, started):
         """Return False when the panel closes, before sampling or sending commands."""
@@ -248,12 +254,16 @@ class TeleopSession:
         return f"{run} / {arm.command_mode} / {arm.control_law}"
 
     def _read_input(self):
+        reverse_xy = getattr(self.panel, "quest_reverse_xy", None)
+        if type(reverse_xy) is bool and isinstance(self.device, QuestInput):
+            self.device.set_reverse_xy(reverse_xy)
         sample = self.device.read()
         self.gestures.observed_input(self.device)
         return sample
 
     def _can_change_profile(self, sample):
-        if self.controller.active or self.tcp_hold or self.record_state not in ("idle", "error"):
+        if (self.controller.active or self.tcp_hold or self.record_state not in ("idle", "error")
+                or (self.home is not None and self.home.phase != "idle")):
             return False
         if sample is None:
             return self.controller.dry_run
@@ -267,7 +277,7 @@ class TeleopSession:
         try:
             if (not self._can_change_profile(sample) or record is not None or requests.config_count
                     or requests.dry_run is not None or requests.tcp_hold is not None or requests.target is not None):
-                raise ValueError("조작·녹화를 마치고 grip과 트리거를 놓은 뒤 보정을 선택하세요.")
+                raise ValueError("조작·녹화·복귀를 마치고 grip과 트리거를 놓은 뒤 보정을 선택하세요.")
             if profile["matrices"] is not None and not self.simulation and profile["origin"] != "quest":
                 raise ValueError("실기 세션에는 Quest로 수집한 보정이 필요합니다.")
             path, profile_id = profile["path"], profile["profile_id"]
@@ -301,14 +311,30 @@ class TeleopSession:
             self._end_tcp_hold("Panel requested a run mode or control setting")
         # A return to preview takes priority over polling USB or network input.
         sample = None if run_switch and requests.dry_run else self._read_input()
+        if self.home is not None:
+            if not run_switch and request is None and isinstance(self.device, QuestInput):
+                request = self.device.recording_action
+            if request == "toggle":
+                request = {"idle": "start", "error": "start", "recording": "save"}.get(self.record_state)
         if isinstance(self.device, QuestInput) and self.panel is not None:
             sample = self._apply_profile(requests, request, sample)
         if run_switch:
             sample = self._switch_run_mode(requests.dry_run, sample)
 
-        observation = self.recording.observe(self.controller, self.gripper, request) if self.recording else None
+        acknowledge_record = request is not None
+        observation = None
+        returning = False
         try:
-            self._advance_arm(requests, sample, run_switch, view)
+            if self.home is not None:
+                if self.home.session_q is None:
+                    self.backend.pose()  # Verify the feedback before capturing the session reference.
+                    self.home.capture_session(self.backend.joints())
+                returning = self._return_tick(requests, request, sample, started)
+                if request not in ("start", "save", "discard") or (returning and request == "start"):
+                    request = None
+            observation = self.recording.observe(self.controller, self.gripper, request) if self.recording else None
+            if not returning:
+                self._advance_arm(requests, sample, run_switch, view)
         except RobotControlStopped as error:
             if self.simulation or self.panel is None or self.controller.dry_run:
                 raise
@@ -319,14 +345,16 @@ class TeleopSession:
 
         self.message = requests.acknowledge(self.panel, self.controller, simulation=self.simulation,
                                             run_switch_requested=run_switch, message=self.message)
-        width = self.gripper.update(self.device, sample, dry_run=self.controller.dry_run,
-                                    run_switch_requested=run_switch or self._validation_release_required,
+        width = self.gripper.update(None if returning else self.device, None if returning else sample,
+                                    dry_run=self.controller.dry_run,
+                                    run_switch_requested=returning or run_switch or self._validation_release_required,
                                     monotonic=self.monotonic)
-        recording_status = self._record_tick(request, observation, started)
+        recording_status = self._record_tick(request, observation, started, acknowledge=acknowledge_record)
         self._render(view, width, started)
-        self._report(sample, width, started, recording_status)
+        self._report(sample, width, started, recording_status, view)
 
     def _pause_preview(self, view, started, requests, record):
+        self._forget_return("로봇 피드백 중단 · 복귀 취소")
         arm = self.controller
         if not self._preview_paused:
             self._end_tcp_hold()
@@ -346,6 +374,9 @@ class TeleopSession:
             message = f"{self.message} · Waiting for a new frame."
         requests.acknowledge(self.panel, arm, simulation=False, run_switch_requested=True, message=message)
         status = self._record_tick(record, None, started)
+        if self.dashboard is not None:
+            self.dashboard.publish(dict(dry_run=True, operator_state="waiting-feedback", message=message,
+                                        recording=status, last_hold=self.gestures.last_hold), None)
         if self.panel is not None:
             self.panel.refresh(dry_run=True, clutch="Waiting for RTDE", measured=None, target=None,
                                operator_state="waiting-feedback", message=message, recording=status, tcp_hold=False,
@@ -369,16 +400,117 @@ class TeleopSession:
         requests.acknowledge(self.panel, arm, simulation=False, run_switch_requested=True, message=self.message)
         status = self._record_tick(record, None, started)
         self._render(view, self.gripper.baseline_mm, started)
-        self._report(None, self.gripper.baseline_mm, started, status)
+        self._report(None, self.gripper.baseline_mm, started, status, view)
 
-    def _record_tick(self, request, observation, started):
+    def _record_tick(self, request, observation, started, *, acknowledge=False):
         if self.recording is None:
             return None
         status = self.recording.update(request, self.controller, self.gripper, observation, started)
-        self.record_state = status["state"]
-        if request is not None:
+        self.record_state, self.record_frames = status["state"], status["frames"]
+        if status.pop("saved_for_return", False):
+            self.home.phase = "waiting"
+            self._home_deadline = self.monotonic() + 2.
+            self.home.message = "저장 완료 · grip과 트리거를 놓으면 Initial pose로 복귀합니다."
+        elif status.pop("saving_for_return", False):
+            self.home.phase = "saving"
+            self.home.message = "저장 중 · 완료 후 Initial pose 복귀"
+        elif self.home.phase == "saving":
+            self.home.stop("저장이 완료되지 않아 복귀를 취소했습니다.")
+        status["return_phase"] = self.home.phase
+        status["return_message"] = self.home.message
+        status["pose_source"] = self.home.source
+        status["return_joints_deg"] = np.rad2deg(self.home.target).tolist() if self.home.target is not None else None
+        status["can_select_pose"] = (self.home.session_q is not None and not self._preview_paused
+                                     and self.record_state in ("idle", "error"))
+        status["can_home"] = self.home.target is not None and status["can_select_pose"]
+        status["can_start"] = status["can_start"] and self.home.phase == "idle"
+        if self.panel is not None and (acknowledge or request is not None):
             self.panel.recording_result(status)
         return status
+
+    def _forget_return(self, reason):
+        if self.home is not None:
+            self.recording.cancel_auto_return()
+            if self.home.phase != "idle":
+                self.home.stop(reason)
+
+    def _return_tick(self, requests, action, sample, now):
+        home, arm = self.home, self.controller
+        selecting = action in ("capture_home", "session_home")
+        interrupted = (requests.dry_run is not None or requests.config_count or requests.target is not None
+                       or requests.tcp_hold is True or getattr(self.panel, "display_timed_out", False) is True)
+        if interrupted or action == "cancel_home":
+            if home.phase != "idle":
+                self._forget_return("Initial pose · 복귀 취소")
+                self.backend.hold()
+                self.message = home.message
+                return True
+            return False
+        controls_down = (getattr(self.device, "waiting_for_release", False) is True
+                         or getattr(self.device, "clutch_pressed", False) is True
+                         or (self.ring_input is not None and self.ring_input.dragging)
+                         or (sample is not None and (sample.enabled or not sample.buttons_released)))
+        if selecting:
+            busy = home.phase != "idle" or self.record_state not in ("idle", "error")
+            if busy or controls_down or arm.active or self.tcp_hold:
+                home.message = "녹화와 복귀를 마치고 조작 버튼을 놓은 뒤 자세를 선택하세요."
+            else:
+                try:
+                    if action == "capture_home":
+                        self.backend.pose()
+                        home.capture_override(self.backend.joints())
+                    else:
+                        home.use_session()
+                except (OSError, ValueError) as error:
+                    home.message = f"Initial pose 설정 실패 · {error}"
+        if home.phase == "idle":
+            self._home_input_seen = sample is not None
+            if action == "home":
+                if controls_down or self.record_state not in ("idle", "error") or self.tcp_hold:
+                    home.message = "녹화를 마치고 grip과 트리거를 놓은 뒤 Initial pose를 선택하세요."
+                    return False
+                home.phase = "waiting"
+                self._home_deadline = now + 2.
+            elif action == "save" and self.record_state == "recording" and self.record_frames:
+                home.phase = "saving"
+            else:
+                return False
+            self.backend.hold()
+        if sample is not None:
+            self._home_input_seen = True
+        released = not controls_down and (sample is not None or not self._home_input_seen)
+        self._end_tcp_hold()
+        if self.panel is not None:
+            self.panel.discard_targets_before(now)
+        if self.connected_preview is not None:
+            self.connected_preview.read_feedback(arm)
+        measured = self.backend.pose()
+        joints = self.backend.joints()
+        arm.plan(None, now, measured=measured, measured_joints=joints)
+        if self.connected_preview is not None:
+            self.connected_preview.plan_comparison(arm, None, now, scale=1., values=None)
+        if home.phase in ("saving", "waiting"):
+            self.backend.hold()
+        if home.phase == "saving":
+            return True
+        if home.phase == "waiting":
+            if now > self._home_deadline:
+                home.stop("복귀 대기 시간 초과 · grip과 트리거를 놓고 Initial pose를 다시 선택하세요.")
+                return True
+            if not released:
+                return True
+        elif not released:
+            self.backend.hold()
+            home.stop("조작 입력 또는 추적 중단 · 복귀 취소")
+            return True
+        try:
+            if home.phase == "waiting":
+                home.start(joints, now)
+            home.advance(self.backend, joints, now, dry_run=arm.dry_run, simulation=self.simulation)
+        except (ValueError, TargetValidationExpired) as error:
+            self.backend.hold()
+            home.stop(f"복귀 중단 · {error}")
+        return True
 
     def _switch_run_mode(self, dry_run, sample):
         if not dry_run and self.ring_input is not None and self.ring_input.dragging:
@@ -528,6 +660,7 @@ class TeleopSession:
         print(f"{self._control_context} · {error}", file=sys.stderr, flush=True)
 
     def _detach_to_preview(self, error):
+        self._forget_return("실기 제어 중단 · 복귀 취소")
         self.gestures.fault(error, self._control_context, self.device)
         if self.recording is not None:
             self.recording.fail(str(error))
@@ -553,18 +686,20 @@ class TeleopSession:
 
     def _render(self, view, width, started):
         arm = self.controller
+        return_joints = self.home.preview_q if self.home is not None else None
         if self.simulation:
             impedance_preview = arm.dry_run and arm.active and arm.control_law == "impedance"
             elapsed = None if self._last_preview_at is None else started - self._last_preview_at
             admittance_preview = arm.dry_run and arm.active and arm.control_law == "admittance"
             self._last_preview_at = started if impedance_preview or admittance_preview else None
             self.backend.tick(
-                dry_run=arm.dry_run, target=arm.target, joint_target=arm.joint_target if arm.dry_run else None,
+                dry_run=arm.dry_run, target=arm.target,
+                joint_target=return_joints if return_joints is not None else (arm.joint_target if arm.dry_run else None),
                 gripper_width_mm=width, preview_impedance=impedance_preview, preview_admittance=admittance_preview,
                 preview_delta=impedance_preview and arm.target_from_device, preview_dt=elapsed,
             )
         elif view is not None:
-            self.connected_preview.render(view, arm, width)
+            self.connected_preview.render(view, arm, width, return_joints=return_joints)
         preview = self.backend if self.simulation else view
         if (arm.active and arm.control_law == "admittance" and (self.simulation or arm.dry_run)
                 and preview is not None):
@@ -585,6 +720,10 @@ class TeleopSession:
             return "release-clutch", "Release Clutch to re-arm"
         state = operator_state(self.device, sample, arm)
         clutch = clutch_text(self.device, sample, arm.active)
+        if self.home is not None and self.home.phase == "checking":
+            return "checking-return", clutch
+        if self.home is not None and self.home.phase == "returning":
+            return "returning", clutch
         rings = self.ring_input
         if rings is None or not arm.joint_space:
             return state, clutch
@@ -599,20 +738,43 @@ class TeleopSession:
             return "ready", f"버튼 {self.device.button}: 누름 · Left-drag a joint ring"
         return state, clutch
 
-    def _report(self, sample, width, started, recording_status):
+    def _report(self, sample, width, started, recording_status, view):
         arm = self.controller
-        state, clutch = self._operator_feedback(sample) if self.panel is not None else (None, None)
+        reporting = self.panel is not None or self.dashboard is not None
+        state, clutch = self._operator_feedback(sample) if reporting else (None, None)
         self._report_gesture(state)
-        if self.panel is not None:
+        if reporting:
             gripper_text = self.gripper.status(self.device, width, arm.dry_run)
             feedback = self.connected_preview.panel_status() if self.connected_preview else {}
             if isinstance(self.device, QuestInput):
                 feedback["can_change_profile"] = self._can_change_profile(sample)
-            self.panel.refresh(dry_run=arm.dry_run, clutch=clutch, operator_state=state,
-                               measured=arm.measured, target=arm.target, measured_joints=arm.measured_joints,
-                               target_joints=arm.joint_target, message=self.message,
-                               gripper=gripper_text, recording=recording_status, tcp_hold=self.tcp_hold,
-                               last_hold=self.gestures.last_hold, **feedback)
+            values = dict(dry_run=arm.dry_run, clutch=clutch, operator_state=state, measured=arm.measured,
+                          target=arm.target, measured_joints=arm.measured_joints, target_joints=arm.joint_target,
+                          message=self.message, gripper=gripper_text, recording=recording_status,
+                          tcp_hold=self.tcp_hold, last_hold=self.gestures.last_hold, **feedback)
+            if self.panel is not None:
+                self.panel.refresh(**values)
+            if self.dashboard is not None:
+                from .teleop_panel import _display_pose
+
+                q = self.connected_preview.measured_joints(arm) if self.connected_preview else arm.measured_joints
+                if q is None:
+                    # Headless EEF mode has no joint sample in the controller.
+                    # Missing optional telemetry must not interrupt its control tick.
+                    try:
+                        q = self.backend.joints()
+                    except (OSError, RuntimeError):
+                        q = None
+                display = self.backend if self.simulation else view
+                shown = q
+                if self.simulation or arm.dry_run:
+                    shown = None if display is None else display.display_joints()
+                pose = None if shown is None else (list(shown), width, getattr(self.panel, "rg2_mount", None))
+                values.update(measured=_display_pose(arm.measured), target=_display_pose(arm.target),
+                              measured_joints=None if q is None else np.rad2deg(q).tolist(), command_mode=arm.command_mode,
+                              control_law=arm.control_law, gripper_width=width,
+                              target_joints=None if arm.joint_target is None else np.rad2deg(arm.joint_target).tolist())
+                self.dashboard.publish(values, pose)
         elif arm.dry_run and arm.active and started - self._last_report >= 0.5:
             if arm.joint_space:
                 print("Dry-run joints [rad]:", np.round(arm.joint_target, 4), flush=True)

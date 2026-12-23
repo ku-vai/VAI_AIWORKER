@@ -55,6 +55,23 @@ class PanelRecordingTest(unittest.TestCase):
         self.window.recording_result(recording=dict(self.idle, state="recording", episodes_known=True))
         self.assertIn("3 saved", self.pane.status.text())
 
+    def test_pose_source_target_buttons_and_return_cancel_acknowledgement(self):
+        settings = dict(self.idle, can_home=True, can_select_pose=True, pose_source="session",
+                        return_joints_deg=[-90, -65.25, 90, -90, -90, 0])
+        self.window.refresh(**self.telemetry, recording=settings)
+        self.assertIn("세션 시작", self.pane.pose_target.text())
+        self.assertIn("-65.2", self.pane.pose_target.text())
+        self.assertFalse(self.pane.buttons["session_home"].isEnabled())
+        for action in ("capture_home", "session_home", "home"):
+            self.pane.buttons[action].click()
+            self.assertEqual(self.window.take_operator_events(), {"record": action})
+            self.window.recording_result(recording=dict(settings, pose_source="captured"))
+        self.window.recording_result(recording=dict(settings, return_phase="returning", can_start=False))
+        self.assertFalse(self.pane.buttons["capture_home"].isEnabled())
+        self.assertFalse(self.pane.buttons["start"].isEnabled())
+        self.pane.buttons["cancel_home"].click()
+        self.assertEqual(self.window.take_operator_events(), {"record": "cancel_home"})
+
     def test_record_requests_travel_alongside_targets_and_ack_independently(self):
         # Use both ends of the production IPC protocol in this test.
         panel = TeleopPanel.__new__(TeleopPanel)

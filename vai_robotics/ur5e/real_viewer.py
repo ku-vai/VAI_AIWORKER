@@ -67,7 +67,8 @@ class _Snapshot:
 
 
 class RealViewer:
-    def __init__(self):
+    def __init__(self, *, report_display_joints=False):
+        self._report_display_joints = report_display_joints
         self._process = None
         self._results = None
         self._latest_result = None
@@ -85,8 +86,11 @@ class RealViewer:
         try:
             self._results.setblocking(False)
             with sender:
+                args = [sys.executable, "-m", "vai_robotics.ur5e.real_viewer", str(sender.fileno())]
+                if self._report_display_joints:
+                    args.append("--report-display-joints")
                 self._process = subprocess.Popen(
-                    [sys.executable, "-m", "vai_robotics.ur5e.real_viewer", str(sender.fileno())],
+                    args,
                     stdin=subprocess.PIPE, bufsize=0, start_new_session=True, pass_fds=(sender.fileno(),),
                 )
             os.set_blocking(self._process.stdin.fileno(), False)
@@ -164,7 +168,7 @@ class RealViewer:
             return
         while True:
             try:
-                packet = self._results.recv(1024)
+                packet = self._results.recv(4096)
             except (BlockingIOError, ConnectionResetError, ConnectionRefusedError):
                 break
             if not packet:
@@ -199,6 +203,9 @@ class RealViewer:
 
     def admittance_stop_reason(self):
         return self._preview_feedback().get("admittance_stop")
+
+    def display_joints(self):
+        return self._preview_feedback().get("display_joints")
 
     def is_running(self):
         return self._process is not None and self._process.poll() is None
@@ -266,7 +273,7 @@ def _configure_preview(view, frame, applied_gains):
             applied_gains[space] = frame.gains
 
 
-def _display(view, fd, poll_events, report=None):
+def _display(view, fd, poll_events, report=None, *, report_display_joints=False):
     from .speed_comparison import SpeedComparison
 
     comparison = SpeedComparison(view)
@@ -299,6 +306,8 @@ def _display(view, fd, poll_events, report=None):
                   preview_admittance=frame.dry_run and frame.admittance_settings is not None,
                   preview_delta=frame.dry_run and frame.delta, preview_dt=dt, comparing=frame.comparing)
         if report is not None:
+            if report_display_joints:
+                result = {**result, "display_joints": view.display_joints()}
             if frame.dry_run and frame.admittance_settings is not None:
                 result = {**result, "admittance_stop": view.admittance_stop_reason()}
             if frame.ring_epoch:
@@ -322,7 +331,7 @@ def _publish_result(results, grip, timestamp, result, ring_epoch=0, drag=None):
             raise
 
 
-def _run_viewer(result_fd=None):
+def _run_viewer(result_fd=None, *, report_display_joints=False):
     import glfw
     from .sim_teleop import SimBackend
 
@@ -332,8 +341,10 @@ def _run_viewer(result_fd=None):
             return
         with socket.socket(fileno=result_fd) as results:
             results.setblocking(False)
-            _display(viewer, sys.stdin.fileno(), glfw.poll_events, partial(_publish_result, results))
+            _display(viewer, sys.stdin.fileno(), glfw.poll_events, partial(_publish_result, results),
+                     report_display_joints=report_display_joints)
 
 
 if __name__ == "__main__":
-    _run_viewer(int(sys.argv[1]) if len(sys.argv) > 1 else None)
+    _run_viewer(int(sys.argv[1]) if len(sys.argv) > 1 else None,
+                report_display_joints="--report-display-joints" in sys.argv[2:])

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .controllers import HZ
+from .initial_pose import InitialPoseReturn
 from .recording import EpisodeRecorder
 
 
@@ -104,7 +105,8 @@ class _EpisodeFrames:
 class DemonstrationRecording:
     """Route panel requests to the dataset for the confirmed run and controller."""
 
-    def __init__(self, base_dir, *, simulation, task="UR5e teleoperation", cameras=None, max_seconds=120):
+    def __init__(self, base_dir, *, simulation, task="UR5e teleoperation", cameras=None, max_seconds=120,
+                 initial_joints_deg=None, initial_pose_file=None):
         if not task.strip():
             raise ValueError("Recording requires a nonempty task")
         self.base_dir = Path(base_dir).expanduser().absolute() / ("sim" if simulation else "real")
@@ -115,6 +117,8 @@ class DemonstrationRecording:
         self._current = None
         self._frames = None
         self._start_errors = {}
+        self._return_ticket = None
+        self.home = InitialPoseReturn(fixed_deg=initial_joints_deg, settings_path=initial_pose_file)
 
     def _images(self):
         return self.cameras.snapshot() if self.cameras is not None else {}
@@ -141,6 +145,7 @@ class DemonstrationRecording:
         if writer.start(frames.features):
             self._current = writer
             self._frames = frames
+            self._return_ticket = writer, writer.status["commits"]
 
     def _finish_on_switch(self, request):
         writer = self._current
@@ -175,8 +180,12 @@ class DemonstrationRecording:
         return status
 
     def fail(self, message):
+        self.cancel_auto_return()
         if self._current is not None:
             self._current.fail(message)
+
+    def cancel_auto_return(self):
+        self._return_ticket = None
 
     def save_pending(self):
         if self._current is not None:
@@ -186,6 +195,7 @@ class DemonstrationRecording:
         destination = self.base_dir / f"{arm.command_mode}-{arm.control_law}"
         changed = self._current is not None and (arm.dry_run or destination != self._current.root)
         if changed:
+            self.cancel_auto_return()
             self._finish_on_switch(request)
         writer = self._writers.get(destination)
         if request == "start" and not arm.dry_run and self._can_open_destination(destination):
@@ -195,6 +205,7 @@ class DemonstrationRecording:
             except Exception as error:
                 self._start_errors[destination] = str(error)
         elif request == "discard" and writer is not None:
+            self.cancel_auto_return()
             writer.discard()
         elif request == "save" and writer is not None:
             writer.save()
@@ -209,7 +220,17 @@ class DemonstrationRecording:
             except Exception as error:
                 # A failed sensor invalidates only the take. Teleop continues.
                 writer.fail(str(error))
-        return self._status(destination, arm.dry_run)
+        status = self._status(destination, arm.dry_run)
+        if self._return_ticket is not None:
+            pending, commits = self._return_ticket
+            if pending is writer and status["state"] == "idle" and status["commits"] > commits:
+                status["saved_for_return"] = True
+                self.cancel_auto_return()
+            elif pending is writer and status["state"] == "saving":
+                status["saving_for_return"] = True
+            elif status["state"] == "error":
+                self.cancel_auto_return()
+        return status
 
     def close(self):
         for writer in self._writers.values():

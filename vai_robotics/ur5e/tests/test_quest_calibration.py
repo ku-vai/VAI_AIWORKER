@@ -55,7 +55,7 @@ class QuestCalibrationTest(unittest.TestCase):
         selected.write_bytes(PROFILE.read_bytes())
         self.enterContext(patch("vai_robotics.ur5e.panel.quest_profile.PROJECT_DIR", root))
         window = _PanelWindow(simulation=False, dry_run=True, device_name="Quest", open_width_mm=75,
-                              quest_profile=read_profile(None, real=True))
+                              quest_reverse_xy=True)
         self.addCleanup(window.close)
         picker = window.profile_picker
         window.refresh(dry_run=True, clutch="", measured=None, target=None, can_change_profile=True)
@@ -77,8 +77,8 @@ class QuestCalibrationTest(unittest.TestCase):
         self.assertIn("profile_fit_incomplete", picker.status.toolTip())
         self.assertEqual(picker.combo.currentData(), str(selected))
 
-    def test_session_changes_only_between_gestures_and_recordings(self):
-        panel = Mock(is_open=True, scale=1., open_width_mm=75.)
+    def test_session_changes_only_between_gestures_recordings_and_returns(self):
+        panel = Mock(is_open=True, scale=1., open_width_mm=75., quest_reverse_xy=True)
         for method in ("poll", "take_command_mode", "take_control_law", "take_impedance_gains",
                        "take_target", "take_tcp_hold"):
             getattr(panel, method).return_value = None
@@ -99,15 +99,17 @@ class QuestCalibrationTest(unittest.TestCase):
         backend.command.assert_not_called()
         panel.take_quest_profile.return_value = read_profile(None, real=True)
         session.controller.dry_run = False
-        # A live session requires a tracked release and an idle recorder.
-        for sample, state in ((None, "idle"), (InputSample.stationary(enabled=True), "idle"),
-                              (InputSample.stationary(), "recording")):
+        # A live session requires a tracked release. Recording and return phases also lock the selection.
+        for sample, state, phase in ((None, "idle", "idle"), (InputSample.stationary(enabled=True), "idle", "idle"),
+                                     (InputSample.stationary(), "recording", "idle"),
+                                     (InputSample.stationary(), "idle", "returning")):
             device.read.return_value = sample
             session.record_state = state
+            session.home = Mock(phase=phase)
             session._apply_profile(_PanelRequests(), None, device.read())
             self.assertTrue(panel.quest_profile_result.call_args.args[0])
             self.assertEqual(device.mapper.intent_profile_id, profile["profile_id"])
-        session.record_state = "idle"
+        session.home = None
         session.step(None, 1.02)
         panel.quest_profile_result.assert_called_with("")
         self.assertIsNone(device.mapper.intent_profile_id)

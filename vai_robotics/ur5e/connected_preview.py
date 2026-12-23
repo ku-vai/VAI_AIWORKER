@@ -33,8 +33,8 @@ class ConnectedPreview:
         plan.plan(sample, now, measured=arm.measured, measured_joints=arm.measured_joints,
                   scale=scale, values=values)
 
-    def render(self, view, arm, width):
-        q = arm.measured_joints if arm.joint_space else self._q
+    def render(self, view, arm, width, *, return_joints=None):
+        q = self.measured_joints(arm)
         plan = self._planner if not arm.dry_run and arm.active else None
         gains = None
         if arm.active and arm.control_law == "impedance":
@@ -49,7 +49,7 @@ class ConnectedPreview:
                 stamp, twist, force = arm.backend.admittance_observation or (None, None, None)
         view.update(q=q, measured_tcp=arm.measured, dry_run=arm.dry_run,
                     target=arm.target if arm.dry_run else None,
-                    joint_target=arm.joint_target if arm.dry_run else None,
+                    joint_target=return_joints if return_joints is not None else (arm.joint_target if arm.dry_run else None),
                     gripper_width_mm=width, preview_gains=gains if arm.dry_run else None,
                     preview_delta=arm.dry_run and gains is not None and arm.target_from_device,
                     payload=self.payload, actual_tcp_speed=twist, feedback_timestamp=stamp,
@@ -59,6 +59,9 @@ class ConnectedPreview:
                     comparison_delta=plan.target_from_device if plan else False,
                     admittance_settings=admittance_settings, replay_force=force)
         self.comparison_status = view.speed_comparison()
+
+    def measured_joints(self, arm):
+        return arm.measured_joints if arm.joint_space else self._q
 
     def panel_status(self):
         payload = None

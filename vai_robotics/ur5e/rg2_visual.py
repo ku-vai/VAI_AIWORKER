@@ -11,6 +11,12 @@ from .rg2 import DEFAULT_GRIP_FORCE_N, DEFAULT_OPEN_WIDTH_MM, normalize_open_wid
 OPEN_WIDTH_MM = 110.0
 DEFAULT_VISUAL_MOUNT = (0.0,) * 6
 
+# RG2 URDF geometry, shared by MuJoCo and the browser's articulated model.
+LINK_LENGTH_MM = math.hypot(39.592, 38.177)
+LINK_OFFSET_RAD = math.atan2(38.177, 39.592)
+PAD_INSET_MM = 18.950 - 17.178
+OPEN_STOP_RAD = -0.558505
+
 
 def normalize_visual_mount(value):
     """Return flange-frame (x, y, z) in mm and fixed-axis (roll, pitch, yaw) in degrees."""
@@ -87,9 +93,8 @@ def set_rg2_width(model, width_mm):
     # Its inside face is 18.950 mm inboard of the finger pivot; the outer
     # link root is 17.178 mm outboard of the gripper centre.
     width_mm = max(0.0, min(OPEN_WIDTH_MM, width_mm))
-    projection = (width_mm / 2 + 18.950 - 17.178) / math.hypot(39.592, 38.177)
-    angle = math.acos(min(1.0, projection)) - math.atan2(38.177, 39.592)
-    angle = max(-0.558505, angle)  # The source model's open stop.
+    projection = (width_mm / 2 + PAD_INSET_MM) / LINK_LENGTH_MM
+    angle = max(OPEN_STOP_RAD, math.acos(min(1.0, projection)) - LINK_OFFSET_RAD)
     c, s = math.cos(angle / 2), math.sin(angle / 2)
     for part in ("outer", "inner"):
         model.body(f"rg2_left_{part}").quat[:] = (c, -s, 0, 0)

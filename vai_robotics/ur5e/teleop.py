@@ -15,7 +15,7 @@ from .teleop_session import TeleopSession, clutch_text, operator_state
 
 def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper=None,
                gripper_force_n=DEFAULT_GRIP_FORCE_N, command_mode="eef-delta", control_law="position",
-               recording=None):
+               recording=None, dashboard=None):
     run_mode = "DRY RUN" if dry_run else ("SIM RUN" if sim else "REAL RUN")
     with teleop_event_log() as record:
         started = (f"Session started · {run_mode} · backend={'sim' if sim else 'real'} · "
@@ -27,7 +27,7 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
         try:
             session = TeleopSession(device, backend, simulation=sim, dry_run=dry_run, panel=panel, gripper=gripper,
                                     gripper_force_n=gripper_force_n, command_mode=command_mode, control_law=control_law,
-                                    monotonic=time.monotonic, recording=recording, event_sink=record)
+                                    monotonic=time.monotonic, recording=recording, event_sink=record, dashboard=dashboard)
             reason = _run_control_loop(session, backend, sim, panel, gripper)
         except BaseException as error:
             reason = type(error).__name__
@@ -47,7 +47,7 @@ def _run_control_loop(session, backend, sim, panel, gripper):
         if not sim and panel is not None:
             from .real_viewer import RealViewer
 
-            view = cleanup.enter_context(RealViewer())
+            view = cleanup.enter_context(RealViewer(report_display_joints=session.dashboard is not None))
             # Release the RTDE writer before waiting for the GUI to close.
             cleanup.callback(backend.set_motion_enabled, False)
         else:
@@ -85,9 +85,12 @@ def _argument_parser():
     initial_mode.add_argument("--dry-run", action="store_true", help="start with the virtual arm preview")
     parser.add_argument("--headless", action="store_true", help="run simulation without a viewer")
     parser.add_argument("--no-panel", action="store_true", help="run without the desktop settings panel")
+    parser.add_argument("--web-dashboard", action="store_true", help="serve the live MuJoCo scene and telemetry on localhost")
     parser.add_argument("--record-dir", help="base directory for local LeRobot datasets (default: datasets/ur5e)")
     parser.add_argument("--record-task", help="episode task description (default: UR5e teleoperation)")
     parser.add_argument("--record-max-seconds", type=int, help="auto-save after this duration at 50 Hz (default: 120)")
+    parser.add_argument("--initial-joints-deg", nargs=6, type=float, metavar="DEG",
+                        help="fixed return pose in J1–J6 order, in degrees")
     parser.add_argument("--record-camera", action="append", default=[], metavar="NAME=tcp://HOST:PORT",
                         help="AI Worker ZMQ RGB stream to record; repeat for multiple cameras")
     return parser
@@ -124,7 +127,7 @@ def _parse_args(argv):
     if args.command_mode.endswith("-absolute") and args.control_law != "admittance" and not args.show_panel:
         parser.error("Absolute teleoperation requires the target panel. "
                      "Use TeleopController.update(values=...) for headless targets.")
-    recording_options = (args.record_dir, args.record_task, args.record_max_seconds)
+    recording_options = (args.record_dir, args.record_task, args.record_max_seconds, args.initial_joints_deg)
     if (any(value is not None for value in recording_options) or args.record_camera) and not args.show_panel:
         parser.error("Recording controls require the desktop panel")
     if args.record_max_seconds is not None and args.record_max_seconds < 1:
@@ -141,11 +144,13 @@ def _parse_args(argv):
 
 
 def _make_panel(args, dry_run, profile=None):
+    from .inputs.quest import DEFAULT_REVERSE_XY
     from .teleop_panel import TeleopPanel
 
     device_name = f"Quest 3 · {args.hand}" if args.input == "quest" else f"SpaceMouse · 버튼 {args.button}"
     return TeleopPanel(
         simulation=args.backend == "sim", device_name=device_name, dry_run=dry_run,
+        quest_reverse_xy=DEFAULT_REVERSE_XY if args.input == "quest" else None,
         quest_profile=profile,
         robot_ip=args.robot_ip, command_mode=args.command_mode, control_law=args.control_law,
         joint_rings=args.input == "spacemouse",
@@ -191,17 +196,29 @@ def main(argv=None):
         print(f"Quest 작업자 보정 · {profile['path'] or '미적용'} · ID {profile['profile_id'] or 'identity'}", flush=True)
 
     with ExitStack() as stack:
+        dashboard = None
+        if args.web_dashboard:
+            from .web_dashboard import DASHBOARD_URL_PREFIX, Dashboard, serve_dashboard
+
+            device_name = f"Quest 3 · {args.hand}" if args.input == "quest" else "SpaceMouse"
+            dashboard = Dashboard(simulation=simulation, device_name=device_name)
+            url = stack.enter_context(serve_dashboard(dashboard))
+            print(DASHBOARD_URL_PREFIX + url, flush=True)
         panel = _make_panel(args, dry_run, profile) if args.show_panel else None
         recording = None
         if panel is not None:
             from .demonstrations import DemonstrationRecording
+            from .initial_pose import InitialPoseReturn
             from .recording_camera import RecordingCameras
 
             stack.callback(panel.close)
             cameras = stack.enter_context(RecordingCameras(args.camera_endpoints))
             recording = DemonstrationRecording(args.record_dir or "datasets/ur5e", simulation=simulation,
                                                task=args.record_task or "UR5e teleoperation", cameras=cameras,
-                                               max_seconds=args.record_max_seconds or 120)
+                                               max_seconds=args.record_max_seconds or 120,
+                                               initial_joints_deg=args.initial_joints_deg,
+                                               initial_pose_file=InitialPoseReturn.settings_path(
+                                                   None if simulation else args.robot_ip))
             stack.callback(recording.close)
         device = _make_input(args, profile)
         backend = _make_backend(args)
@@ -215,7 +232,7 @@ def main(argv=None):
         try:
             run_teleop(device, backend, sim=simulation, dry_run=dry_run, panel=panel, gripper=gripper,
                        gripper_force_n=args.gripper_force_n, command_mode=args.command_mode,
-                       control_law=args.control_law, recording=recording)
+                       control_law=args.control_law, recording=recording, dashboard=dashboard)
         except KeyboardInterrupt:
             pass
 

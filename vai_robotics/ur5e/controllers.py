@@ -3,6 +3,9 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from .inputs.quest import QuestInput
+from .teleop_types import MAX_INPUT_SCALE
+
 
 HZ = 50
 MAX_TICK_INTERVAL = 0.12      # s before the operator must release the clutch again
@@ -146,7 +149,7 @@ class TeleopController:
         if sample is not None and not sample.enabled and sample.buttons_released:
             return ""
         if not hasattr(device, "clutch_pressed"):
-            return "Quest tracking 상태를 확인하고 Clutch를 놓은 뒤 REAL RUN을 다시 선택하세요."
+            return "입력 장치 연결을 확인하고 Clutch를 놓은 뒤 REAL RUN을 다시 선택하세요."
         if device.status:
             return "SpaceMouse를 USB에 연결한 뒤 다시 시도하세요."
         if device.clutch_pressed is None:
@@ -156,7 +159,9 @@ class TeleopController:
     def set_mode(self, dry_run, *, simulation, sample, device=None):
         if dry_run == self.dry_run:
             return ""
-        if not dry_run and not simulation:
+        entering_real = not dry_run and not simulation
+        quest = isinstance(device, QuestInput)
+        if entering_real and not quest:
             reason = self._real_run_input_error(sample, device)
             if reason:
                 return reason
@@ -175,6 +180,8 @@ class TeleopController:
                 self.dry_run = True
                 return f"실기 제어 연결 해제 · 정지 응답을 확인하지 못했습니다. Teach Pendant를 확인하세요. ({error})"
         self.dry_run = dry_run
+        if quest:
+            device.require_fresh_release()
         return ""
 
     def update(self, sample, now, *, scale=1.0, values=None):
@@ -247,7 +254,7 @@ class TeleopController:
         if not starting and not self.absolute:
             translation = bounded_vector(sample.translation, MAX_LINEAR_SPEED * dt)
             rotation = bounded_vector(sample.rotation, MAX_ANGULAR_SPEED * dt)
-            delta = scale * np.r_[translation, rotation]
+            delta = min(scale, MAX_INPUT_SCALE) * np.r_[translation, rotation]
 
         numerical = self.absolute or values is not None or self.goal is not None or sample.joint_drag is not None
         if self.joint_space:

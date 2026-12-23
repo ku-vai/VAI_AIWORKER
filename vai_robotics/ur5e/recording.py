@@ -126,6 +126,7 @@ class EpisodeRecorder:
         self._frames = 0
         self._episodes = 0
         self._episodes_known = False
+        self._commits = 0
         self._closed = False
 
     @property
@@ -133,7 +134,7 @@ class EpisodeRecorder:
         with self._lock:
             return dict(state=self._state, frames=self._frames, episodes=self._episodes,
                         can_start=not self._closed and self._thread is None, episodes_known=self._episodes_known,
-                        root=str(self.root), task=self.task, message=self._message)
+                       root=str(self.root), task=self.task, message=self._message, commits=self._commits)
 
     @property
     def recording(self):
@@ -234,6 +235,7 @@ class EpisodeRecorder:
                     _publish(staged, root)
                     with self._lock:
                         self._episodes = dataset.meta.total_episodes
+                        self._commits += 1
                         self._message = f"Saved episode {self._episodes - 1}"
         except Exception as error:
             with self._lock:

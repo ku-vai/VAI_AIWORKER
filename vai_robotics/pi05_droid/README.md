@@ -86,6 +86,28 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5
 - `--seed`는 정책이 동작을 뽑을 때 쓰는 난수의 시드다(`sim`, `shadow`, `real`). 생략하면 프로그램을 켤 때마다 새로 뽑아 터미널에 표시한다. 한 프로그램에서 다시 실행하면 난수가 이어진다. `--port`를 쓰면 서버의 난수를 따르므로 지정할 수 없다.
 - `--output`은 새 디렉터리를 만든다. `simulation.mp4`는 왼쪽 전면, 오른쪽 손목의 시뮬레이션 영상이다. `trajectory.jsonl`에는 매 추론 시점의 UR5e 관절각, 그리퍼 폭, 가상 Panda 관절각, 원본 동작 15개, 적용한 TCP 목표, RG2 목표 폭(`rg2_targets_mm`), 시뮬레이션 관절각과 블록이 올라간 높이(`block_lift_mm`)를 기록한다. 관절각은 rad, TCP는 베이스 기준 xyz(m)와 회전 벡터(rad), 폭은 mm다. 옵션을 생략하면 파일을 저장하지 않는다.
 
+## RoboLab-120에서 평가
+
+[benchmarks](benchmarks/)는 이 저장소의 UR5e 세팅으로 [RoboLab](https://github.com/NVlabs/RoboLab) 과제를 실행한다. 장면, 지시문과 성공 판정은 RoboLab을 따른다. 카메라 배치, 제어 기준점과 yaw는 [SIM_RIG](ur5e/rig.py)에서 읽고, 홈 자세, RG2와 [움직이는 정도](#franka의-반응)도 위 MuJoCo 시뮬레이션과 같다. RoboLab 장면 49개의 물체 위치 중앙값이 빨간 블록 자리에 오도록 로봇을 놓으며 모든 과제에서 위치가 같다. `--robot franka`는 같은 체크포인트를 RoboLab 기본 로봇과 카메라로 실행한다. 이 Franka에는 아직 Franka의 반응을 적용하지 않아 목표를 모두 더해 움직이므로, 두 로봇의 결과를 그대로 비교하지 않는다.
+
+먼저 저장소 루트에서 로봇 모델을 내보내고 정책 서버를 켠다.
+
+```bash
+uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.benchmarks.export_urdf <새 디렉터리>
+uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid serve --port 8805
+```
+
+`vai_robotics`와 내보낸 디렉터리를 RoboLab 컨테이너에 복사하고 `PYTHONPATH`에 복사한 위치를 지정한다. 컨테이너는 호스트 네트워크를 사용해야 한다. RoboLab 저장소 루트에서 실행한다.
+
+```bash
+.venv/bin/python -m vai_robotics.pi05_droid.benchmarks.run_robolab --headless \
+  --robot ur5e --urdf <복사한 디렉터리>/ur5e_rg2.urdf --task RubiksCubeTask BananaInBowlTask --num-runs 3
+```
+
+- 결과는 RoboLab의 `output/`에 저장된다. `--output-folder-name`으로 같은 이름을 지정하면 끝난 에피소드를 건너뛰고 이어서 실행한다. `--task`를 생략하면 설치된 과제를 모두 실행한다.
+- UR5e가 가상 Panda로 따라갈 수 없는 자세가 되면 그 자리에서 정지하고 제한 시간이 지나 실패로 기록된다.
+- 변환기가 Quest 입력 모듈도 불러온다. 컨테이너에 `VR_teleoperation`이 없으면 함께 복사한다.
+
 ## 7축 정책과 6축 로봇의 연결
 
 [OpenPI DROID 예제](https://github.com/Physical-Intelligence/openpi/tree/main/examples/droid)와 [모델 설정](https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/training/config.py#L630-L642)에 맞춰 외부·손목 RGB 영상을 비율을 유지해 224×224로 맞춘다. 모델 입력에는 7축 Franka Panda의 관절각과 그리퍼 닫힘 비율이 필요하다. OpenPI가 프롬프트 처리와 정규화·역정규화를 수행한다.

@@ -75,29 +75,30 @@ class ConverterTest(unittest.TestCase):
     def test_nonuniform_recording_uses_real_time_and_drops_incomplete_step(self):
         elapsed, poses, state, commands = recording()
         keep = [0, 1, 3, 4, 5, 7, 9]
-        batch = convert_recording(elapsed[keep, 0], poses[keep], state[keep], commands[keep])
+        batch = convert_recording(elapsed[keep, 0], poses[keep], state[keep], commands[keep], yaw_deg=90.)
         np.testing.assert_array_equal(batch.source_indices, [0, 2])
         self.assertEqual(batch.actions.shape, (2, 8))
         np.testing.assert_allclose(batch.gripper_position[:, 0], [0., 1/30], atol=1e-7)
-        np.testing.assert_allclose(batch.joint_position[1], UR5eToPanda(tcp(0)).joint_position(tcp(1/15)), atol=2e-7)
+        expected = UR5eToPanda(tcp(0), yaw_deg=90.).joint_position(tcp(1/15))
+        np.testing.assert_allclose(batch.joint_position[1], expected, atol=2e-7)
 
     def test_reject_invalid_data_and_discontinuities(self):
         elapsed, poses, state, commands = recording()
         for bad in (elapsed[::-1], np.zeros_like(elapsed), elapsed * np.nan, elapsed * .05):
             with self.assertRaises(ValueError):
-                convert_recording(bad, poses, state, commands)
+                convert_recording(bad, poses, state, commands, yaw_deg=90.)
         interrupted = elapsed.copy()
         interrupted[20:] += .3
         with self.assertRaisesRegex(ValueError, "Recording gap"):
-            convert_recording(interrupted, poses, state, commands)
+            convert_recording(interrupted, poses, state, commands, yaw_deg=90.)
         with self.assertRaisesRegex(ValueError, "RG2"):
-            convert_recording(elapsed, poses, state[:, :-1], commands)
+            convert_recording(elapsed, poses, state[:, :-1], commands, yaw_deg=90.)
         with self.assertRaisesRegex(ValueError, "RG2"):
-            convert_recording(elapsed, poses, state, commands[:, :-2])
+            convert_recording(elapsed, poses, state, commands[:, :-2], yaw_deg=90.)
         poses[0, 3:] = 0.
         with self.assertRaises(ValueError):
-            convert_recording(elapsed, poses, state, commands)
-        encoder = UR5eToPanda(tcp(0))
+            convert_recording(elapsed, poses, state, commands, yaw_deg=90.)
+        encoder = UR5eToPanda(tcp(0), yaw_deg=90.)
         with self.assertRaisesRegex(ValueError, "exceeds"):
             encoder.action(tcp(0), (tcp(0)[0], Rotation.from_rotvec([0., 0., .6]) * tcp(0)[1]), 10.)
         with self.assertRaisesRegex(ValueError, "aperture"):
@@ -107,7 +108,7 @@ class ConverterTest(unittest.TestCase):
         actions = np.zeros((4, 8))
         actions[0, :2] = [2., .5]
         actions[:, 7] = [-1., .5, .6, 1.2]
-        decoder = PandaToUR5e(tcp(0))
+        decoder = PandaToUR5e(tcp(0), yaw_deg=90.)
         targets = decoder.convert(PANDA_RESET, actions)
         np.testing.assert_allclose(targets.width_mm, [110., 55., 44., 0.])
         np.testing.assert_array_equal(targets.closed, [False, False, True, True])

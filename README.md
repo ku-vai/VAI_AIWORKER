@@ -35,6 +35,9 @@ UR5e가 홈 자세로 열리면 오른쪽 **Control** 패널의 슬라이더로 
 
 Quest 3 또는 3Dconnexion SpaceMouse로 TCP를 조작하려면 [UR5e teleop 실행 안내](vai_robotics/ur5e/README.md)를 따른다. [시뮬레이션 노트북](vai_robotics/ur5e/notebooks/sim_teleop.ipynb)과 [실기 노트북](vai_robotics/ur5e/notebooks/real_teleop.ipynb)에서 같은 입력 방식을 선택할 수 있다.
 
+[π0.5 DROID 실행 안내](vai_robotics/pi05_droid/README.md)와 [추론 노트북](vai_robotics/pi05_droid/ur5e/sim_pi05_droid.ipynb)에서 전면·손목 영상과 지시문으로 UR5e의 MuJoCo 동작을 확인할 수 있다.
+기록한 UR5e 시연은 [양방향 변환 모듈과 파인튜닝 데이터 변환 안내](vai_robotics/pi05_droid/README.md#양방향-변환-모듈)에 따라 가상 Panda의 관절 상태와 DROID 동작으로 변환할 수 있다.
+
 ## 배포 파일 관리
 
 - `VR_teleoperation/`의 실행 코드·모델·Quest 클라이언트와 기존 Joint·EEF·Base 노트북 진입점을 유지한다. 작업자 보정 프로필 JSON·원본 궤적 JSON·보정 수집 로그 JSONL은 모두 Git에 포함하며, 그 외 실행 로그·캐시·생성 바이너리는 제외한다.

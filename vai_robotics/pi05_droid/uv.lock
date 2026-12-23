@@ -1342,15 +1342,6 @@ wheels = [
 ]
 
 [[package]]
-name = "nanobind"
-version = "2.13.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/07/e5/a6fc2f024eaef17c68b94b5f8f56098d31859a7840a11a3dd45da2d3908a/nanobind-2.13.0.tar.gz", hash = "sha256:c7b04d6a6a4cd57985571e605539399b51331ae455d7fce576a5e2fcb89b1dcf", size = 1052101, upload-time = "2026-06-18T06:03:49.491Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/8d/cec69a0a804711fd89f47fad92cd2a438a1ceaafd9dabaf3b8b403b5cbba/nanobind-2.13.0-py3-none-any.whl", hash = "sha256:9268d7201eaf5519ae61b7a83175f2af77088cb4b99dd3ce5b00550f697da7b7", size = 269387, upload-time = "2026-06-18T06:03:47.508Z" },
-]
-
-[[package]]
 name = "nest-asyncio"
 version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2649,15 +2640,12 @@ dependencies = [
     { name = "ipython" },
     { name = "matplotlib" },
     { name = "mujoco" },
-    { name = "nanobind" },
-    { name = "networkx" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "openpi-client" },
     { name = "pillow" },
     { name = "pyzmq" },
     { name = "scipy" },
-    { name = "termcolor" },
     { name = "websockets" },
 ]
 
@@ -2681,8 +2669,6 @@ requires-dist = [
     { name = "ipython", specifier = ">=8" },
     { name = "matplotlib", specifier = ">=3.9" },
     { name = "mujoco", specifier = "==3.6.0" },
-    { name = "nanobind", specifier = "==2.13.0" },
-    { name = "networkx", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "opencv-python-headless", specifier = "==4.11.0.86" },
     { name = "openpi-client", url = "https://github.com/Physical-Intelligence/openpi/archive/215abfb217dbac7d5f1273282331b9b1866c0479.tar.gz", subdirectory = "packages/openpi-client" },
@@ -2691,7 +2677,6 @@ requires-dist = [
     { name = "pyrealsense2", marker = "extra == 'hardware'", specifier = "==2.56.5.9235" },
     { name = "pyzmq", specifier = ">=26" },
     { name = "scipy", specifier = "==1.15.3" },
-    { name = "termcolor", specifier = ">=2.4" },
     { name = "ur-rtde", marker = "extra == 'hardware'", specifier = "==1.6.5" },
     { name = "websockets", specifier = "==15.0.1" },
 ]

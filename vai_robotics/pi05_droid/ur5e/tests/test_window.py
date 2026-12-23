@@ -10,8 +10,10 @@ from unittest.mock import patch
 import glfw
 import numpy as np
 
-from vai_robotics.pi05_droid.ur5e import task_window
-from vai_robotics.pi05_droid.ur5e.task_window import TaskLine, draw_task_bar, open_task_window
+from vai_robotics.pi05_droid.ur5e import window as window_module
+from vai_robotics.pi05_droid.ur5e.panel import draw_task_bar
+from vai_robotics.pi05_droid.ur5e.window import open_window
+from vai_robotics.pi05_droid.ur5e.window_app import TaskLine
 
 
 # Stands in for the window process: replies to each received event with scripted requests.
@@ -34,12 +36,12 @@ import base64, io
 from unittest.mock import patch
 import glfw, mujoco, numpy as np
 from PIL import Image
-from vai_robotics.pi05_droid.ur5e.task_window import _Window
+from vai_robotics.pi05_droid.ur5e.window_app import _App
 
 glfw.init_hint(glfw.PLATFORM, glfw.PLATFORM_NULL)
 assert glfw.init()
 glfw.window_hint(glfw.CONTEXT_CREATION_API, glfw.OSMESA_CONTEXT_API)
-window = _Window("reach")
+window = _App("reach", interactive=True)
 
 def picture():
     with patch.object(glfw, "swap_buffers"):
@@ -89,11 +91,43 @@ with patch.object(glfw, "get_cursor_pos", return_value=button_position()):
 assert window.state == "idle", "clicking STOP does nothing after resizing"
 window.receive({"event": "step", "qpos": [9.] * 19, "observation": None})
 assert window.state == "idle" and window.data.qpos[0] < 9, "a stopped run still moves the robot"
+window.context.free()
+glfw.destroy_window(window.handle)
+
+# A given run is shown once and then repeated with the images that belong to each step.
+window = _App("reach", interactive=False)
+assert not window.start_replay(), "nothing to replay yet"
+window.receive({"event": "start"})
+start = window.data.qpos.tolist()
+colours = (250, 0, 250), (0, 250, 250)
+for step in range(4):
+    seen = observation(colours[step // 2]) if step % 2 == 0 else None
+    window.receive({"event": "step", "qpos": [step / 10, *start[1:]], "observation": seen})
+assert window.start_replay()
+for step in (0, 1, 2, 3, 0):
+    window.next_step = 0.
+    window.replay()
+    assert window.data.qpos[0] == step / 10
+    assert share(picture(), colours[step // 2]) > .05, "replay shows the images of another step"
+assert button_colour(picture()) == [104, 228, 199], "PAUSE is not visible"
+with patch.object(glfw, "get_cursor_pos", return_value=button_position()):
+    window._on_button(None, glfw.MOUSE_BUTTON_LEFT, glfw.PRESS, 0)
+window.next_step = 0.
+window.replay()
+assert window.paused and window.data.qpos[0] == 0, "PAUSE does not stop the replay"
+window._on_key(None, glfw.KEY_P, 0, glfw.PRESS, 0)
+window.replay()
+assert window.data.qpos[0] == .1, "P does not resume the replay"
 window.close()
 """
 
 
-class TaskWindowTest(unittest.TestCase):
+def _pipe(*args):
+    return subprocess.Popen([sys.executable, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, bufsize=0)
+
+
+class WindowTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv("MUJOCO_GL") == "osmesa", "Set MUJOCO_GL=osmesa for software rendering.")
     def test_task_bar_and_policy_images_are_visible(self):
         result = subprocess.run([sys.executable, "-c", _RENDER], env={**os.environ, "MUJOCO_GL": "glfw"},
@@ -133,10 +167,8 @@ class TaskWindowTest(unittest.TestCase):
 
     def test_requests_interrupt_a_run_and_closing_ends_the_session(self):
         script = {"ready": [{"run": "reach"}], "step": [{"stop": True}, {"run": "grasp"}], "end": []}
-        with patch.object(task_window, "spawn_window", side_effect=lambda module, task: subprocess.Popen(
-                [sys.executable, "-c", _PEER, json.dumps(script)], text=True,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE)):
-            with open_task_window("reach") as window:
+        with patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-c", _PEER, json.dumps(script))):
+            with open_window("reach", interactive=True) as window:
                 tasks = window.tasks()
                 self.assertEqual(next(tasks), "reach")
                 while window.show(np.zeros(19)):
@@ -147,13 +179,26 @@ class TaskWindowTest(unittest.TestCase):
                 self.assertEqual(list(tasks), [])
                 window.show(np.zeros(19))  # Writing to the closed window is harmless.
 
+    def test_window_outlives_a_finished_run_but_not_a_failed_one(self):
+        peer = "import sys; print('ready', flush=True); sys.stdin.read(); sys.exit(7)"
+        with patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-c", peer)) as spawn:
+            with open_window("reach", interactive=False) as window:
+                process = window._process
+                self.assertTrue(window.show(np.zeros(19)))
+            self.assertEqual(process.wait(timeout=5), 7)  # It ended by itself, at the end of the stream.
+            with self.assertRaisesRegex(ValueError, "policy"), open_window("reach", interactive=False) as window:
+                process = window._process
+                raise ValueError("policy")
+            self.assertLess(process.returncode, 0)
+            self.assertEqual(spawn.call_count, 2)
+
     def test_missing_display_is_reported(self):
         environment = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-        with patch.dict(os.environ, environment, clear=True), self.assertRaisesRegex(RuntimeError, "task window"):
-            with patch.object(task_window, "spawn_window", side_effect=lambda module, task: subprocess.Popen(
-                    [sys.executable, "-m", module, task], text=True, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)), open_task_window("reach"):
-                pass
+        module = "vai_robotics.pi05_droid.ur5e.window_app"
+        with patch.dict(os.environ, environment, clear=True), self.assertRaisesRegex(RuntimeError, "MuJoCo window"), \
+                patch.object(window_module, "_spawn", side_effect=lambda options: _pipe("-m", module, options)), \
+                open_window("reach", interactive=True):
+            pass
 
 
 if __name__ == "__main__":

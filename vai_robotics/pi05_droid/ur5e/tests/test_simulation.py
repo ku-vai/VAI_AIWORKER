@@ -1,12 +1,14 @@
 """Exercise the UR5e preview without a display, graphics driver or robot."""
 
+from dataclasses import replace
 import os
 import unittest
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from vai_robotics.pi05_droid.ur5e.kinematics import SIM_YAW_DEG, PandaFrame
+from vai_robotics.pi05_droid.ur5e.kinematics import PandaFrame
+from vai_robotics.pi05_droid.ur5e.rig import SIM_RIG
 from vai_robotics.pi05_droid.ur5e.scene import BLOCK_SIZE_M, BLOCK_START_M, TABLE_TOP_M
 from vai_robotics.pi05_droid.ur5e.simulation import Simulation
 
@@ -14,7 +16,8 @@ from vai_robotics.pi05_droid.ur5e.simulation import Simulation
 class SimulationTest(unittest.TestCase):
     def test_seed_and_step(self):
         q = np.array([-1.5, -1.5, 1.5, -1.5, -1.5, 0.])
-        with Simulation(joints=q, width_mm=75.) as sim:
+        with Simulation(objects=False) as sim:
+            sim.reset(joints=q, width_mm=75.)
             np.testing.assert_array_equal(sim.joints(), q)
             self.assertAlmostEqual(sim.width_mm(), 75.)
             xyz, rot = sim.pose()
@@ -40,7 +43,7 @@ class SimulationTest(unittest.TestCase):
             with self.subTest(panda_motion=panda_motion), Simulation() as sim:
                 xyz, rot = sim.pose()
                 before = block_centre(sim)
-                motion = PandaFrame((xyz, rot), yaw_deg=SIM_YAW_DEG)._base.apply(panda_motion)
+                motion = PandaFrame((xyz, rot), yaw_deg=SIM_RIG.yaw_deg)._base.apply(panda_motion)
                 for _ in range(15):
                     sim.step((xyz + motion, rot), False)
                 moved = before - block_centre(sim)  # the block drifts against the motion of the view
@@ -48,12 +51,11 @@ class SimulationTest(unittest.TestCase):
                 self.assertGreater(moved @ view_motion / np.linalg.norm(moved), .95)
 
     def test_invalid_samples_do_not_advance_physics(self):
-        with self.assertRaises(ValueError):
-            Simulation(width_mm=np.nan)
-        with self.assertRaises(ValueError), Simulation(joints=np.zeros(7)):
-            pass
         with Simulation() as sim:
             start = sim.joints()
+            for invalid in (dict(width_mm=np.nan), dict(joints=np.zeros(7)), dict(joints=[9.] * 6)):
+                with self.assertRaises(ValueError):
+                    sim.reset(**invalid)
             with self.assertRaises(ValueError):
                 sim.step(([0, 0, np.inf], Rotation.identity()), False)
             with self.assertRaises(ValueError):
@@ -86,6 +88,17 @@ class SimulationTest(unittest.TestCase):
             sim.reset()
             np.testing.assert_array_equal(sim.qpos(), start)
 
+    def test_control_point_stays_in_place_while_the_wrist_turns(self):
+        with Simulation(rig=replace(SIM_RIG, tcp_z_m=.21)) as sim:
+            (flange, _), (xyz, rot) = sim._flange(), sim.pose()
+            np.testing.assert_allclose(rot.inv().apply(xyz - flange), [0, 0, .21], atol=1e-12)
+            for _ in range(45):
+                sim.step((xyz, Rotation.from_rotvec([.3, 0, 0]) * rot), False)
+            position, orientation = sim.pose()
+            self.assertGreater((orientation * rot.inv()).magnitude(), .25)
+            self.assertLess(np.linalg.norm(position - xyz), .003)
+            self.assertGreater(np.linalg.norm(sim._flange()[0] - flange), .04)
+
     def test_table_and_floor_stop_the_fingers(self):
         for position, surface in (((.05, .40), TABLE_TOP_M), ((.42, .40), 0.)):
             with self.subTest(surface=surface), Simulation() as sim:
@@ -99,7 +112,7 @@ class SimulationTest(unittest.TestCase):
                     self.assertAlmostEqual(lowest, surface, delta=.003)
 
     def test_hardware_preview_has_no_table_or_block(self):
-        with Simulation(joints=[-1.5, -1.5, 1.5, -1.5, -1.5, 0.]) as sim:
+        with Simulation(objects=False) as sim:
             self.assertEqual(sim.qpos().size, 12)
             with self.assertRaises(KeyError):
                 sim.block_lift_mm()

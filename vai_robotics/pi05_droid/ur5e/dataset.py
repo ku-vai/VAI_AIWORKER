@@ -8,9 +8,10 @@ from tempfile import TemporaryDirectory
 import av
 import numpy as np
 
+from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
+
 from .. import DROID_HZ
 from ..policy import prepare_image
-from .kinematics import DEFAULT_YAW_DEG
 from .ur5e_to_panda import convert_recording
 
 
@@ -23,6 +24,8 @@ _FEATURES = {
     "gripper_position": {"dtype": "float32", "shape": (1,), "names": None},
     "actions": {"dtype": "float32", "shape": (8,), "names": None},
 }
+
+SETTINGS_FILE = "meta/ur5e_conversion.json"
 
 
 def _shard(root, episode, key, extension):
@@ -57,8 +60,11 @@ def _transitions(root, episode, yaw_deg):
     return convert_recording(elapsed.reshape(-1), pose, state, action, yaw_deg=yaw_deg)
 
 
-def export_dataset(source, output, *, yaw_deg=DEFAULT_YAW_DEG, front="front", wrist="wrist"):
-    """Write a new local dataset, returning the numbers of episodes and 15 Hz transitions."""
+def export_dataset(source, output, *, yaw_deg, front="front", wrist="wrist"):
+    """Write a new local dataset, returning the numbers of episodes and 15 Hz transitions.
+
+    The settings are saved with it, since the rows alone do not reveal the yaw they were made with.
+    """
     source = Path(source).expanduser().resolve(strict=True)
     output = Path(output).expanduser().absolute()
     if output.exists() or output.is_symlink() or output.resolve().is_relative_to(source):
@@ -116,6 +122,8 @@ def export_dataset(source, output, *, yaw_deg=DEFAULT_YAW_DEG, front="front", wr
             writer.save_episode()
             # The pinned v2.1 writer keeps all embedded images in memory after saving.
             writer.hf_dataset = writer.create_hf_dataset()
+        settings = dict(source=source.name, yaw_deg=yaw_deg, front=front, wrist=wrist, open_width_mm=OPEN_WIDTH_MM)
+        (staged / SETTINGS_FILE).write_text(json.dumps(settings, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         if output.exists() or output.is_symlink():
             raise FileExistsError(f"Output directory appeared during conversion: {output}")
         staged.rename(output)

@@ -10,6 +10,7 @@ from .impedance import ImpedanceSettings, cartesian_wrench, joint_torque
 from .impedance_preview import ImpedancePreview
 from .payload import ToolPayload
 from .rg2_visual import DEFAULT_VISUAL_MOUNT, OPEN_WIDTH_MM, normalize_visual_mount, set_rg2_width
+from .servo import JOINT_SPEED, arm_target
 from .sim import load_simulation
 from .sim_admittance import SimAdmittance
 from .teleop_types import INPUT_TIMEOUT
@@ -19,7 +20,7 @@ class SimBackend:
     """Servo the bare tool flange in the UR base frame (the scene's world frame)."""
 
     site_name = "attachment_site"
-    joint_speed = 1.5  # rad/s, maximum slew of each position actuator's target
+    joint_speed = JOINT_SPEED
 
     def __init__(self, *, hz=50, headless=False):
         if not np.isfinite(hz) or hz <= 0:
@@ -163,23 +164,11 @@ class SimBackend:
         return self._impedance_preview.tcp_pose(self._flange_to_tcp)
 
     def _joint_target(self, data, xyz, rotation, previous_target):
-        # Loaded by load_simulation from the same bundled motion library as the SG2.
-        from ri_motion_v5_package.mujoco_sim.mujoco_ik import solve_dls
-
-        sim = self.sim
         xyz = np.asarray(xyz, dtype=float)
         if xyz.shape != (3,) or not np.isfinite(xyz).all() or not rotation.single:
             raise ValueError("expected a finite xyz position and one orientation")
-        current_xyz, current_rot = self._flange_pose(data)
-        error = np.r_[xyz - current_xyz, (rotation * current_rot.inv()).as_rotvec()]
-        jacobian = self._jacobian(data)
-        q_target = data.qpos + solve_dls(jacobian, error, lam=0.002**2)
-        max_step = self.joint_speed * self.period
-        change = q_target - previous_target
-        # Scale all six joints together to preserve the Cartesian direction.
-        change *= max_step / max(max_step, np.max(np.abs(change)))
-        lower, upper = sim.model.actuator_ctrlrange.T
-        return np.clip(previous_target + change, lower, upper)
+        return arm_target(self.sim.model, data, self.site_name, xyz, rotation, previous_target,
+                          max_step=self.joint_speed * self.period)
 
     def command(self, xyz, rotation):
         """Apply one bounded differential IK update to the six live position actuators."""

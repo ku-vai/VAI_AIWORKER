@@ -7,10 +7,6 @@ from scipy.spatial.transform import Rotation
 # DROID reset and joint_velocity_to_delta, respectively:
 # https://github.com/droid-dataset/droid/blob/main/droid/robot_env.py
 # https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py
-DEFAULT_YAW_DEG = 90.  # Panda +X along UR +Y. Not checked against the cameras of a real robot.
-# The policy steers by its images, and the top of DROID's wrist image points along Panda -X.
-# The simulated wrist camera has UR +X at the top, so that scene needs a half turn.
-SIM_YAW_DEG = 180.
 PANDA_RESET = np.deg2rad([0, -36, 0, -144, 0, 108, 0])
 RAD_PER_ACTION = 0.2
 
@@ -48,9 +44,12 @@ def _pose(pose):
 
 
 class PandaFrame:
-    """Anchor the Panda reset to a measured UR pose. Yaw maps Panda axes into UR axes."""
+    """Anchor the Panda reset to a measured UR pose. Yaw maps Panda axes into UR axes.
 
-    def __init__(self, start_pose, *, yaw_deg=DEFAULT_YAW_DEG):
+    The right yaw depends on the cameras (see rig.py), so there is no default.
+    """
+
+    def __init__(self, start_pose, *, yaw_deg):
         if not np.isfinite(yaw_deg):
             raise ValueError("Expected a finite base yaw")
         start, orientation = _pose(start_pose)

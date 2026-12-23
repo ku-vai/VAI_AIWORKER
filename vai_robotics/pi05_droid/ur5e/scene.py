@@ -7,17 +7,14 @@ joints, contact and a force-limited drive on top of them without editing the fil
 import math
 
 import mujoco
-import numpy as np
 
 from vai_robotics.ur5e.rg2 import DEFAULT_GRIP_FORCE_N
-from vai_robotics.ur5e.rg2_visual import (
-    LINK_LENGTH_MM, LINK_OFFSET_RAD, OPEN_STOP_RAD, OPEN_WIDTH_MM, PAD_INSET_MM,
-)
+from vai_robotics.ur5e.rg2_visual import LINK_LENGTH_MM, LINK_OFFSET_RAD, OPEN_STOP_RAD, rg2_angle
+from vai_robotics.ur5e.servo import ARM as ARM  # with DRIVE, the layout of qpos and ctrl
 from vai_robotics.ur5e.sim import SCENE
 
 
-ARM = slice(0, 6)   # qpos and ctrl of the UR5e, before the gripper and the block
-DRIVE = 6           # qpos and ctrl of the RG2 linkage angle
+DRIVE = 6  # qpos and ctrl of the RG2 linkage angle, between the arm and the block
 
 TABLE_TOP_M = .02
 BLOCK_SIZE_M = .06
@@ -30,20 +27,7 @@ _GRIPPER = 4  # Contact bit. RG2 parts touch the surroundings, never each other 
 _STIFF = dict(solref=[.004, 1.], solimp=[.95, .99, .001, .5, 2.])
 
 
-def rg2_angle(width_mm):
-    """Linkage angle in radians for a fingertip aperture, increasing as the RG2 closes."""
-    projection = (np.clip(width_mm, 0., OPEN_WIDTH_MM) / 2 + PAD_INSET_MM) / LINK_LENGTH_MM
-    return max(OPEN_STOP_RAD, math.acos(min(1., projection)) - LINK_OFFSET_RAD)
-
-
 _CLOSED_RAD = rg2_angle(0.)
-_MESH_OPEN_MM = 2 * (LINK_LENGTH_MM * math.cos(OPEN_STOP_RAD + LINK_OFFSET_RAD) - PAD_INSET_MM)
-
-
-def rg2_width_mm(angle):
-    """Aperture reported for a linkage angle. The meshes stop at 104 mm, where an RG2 reads 110 mm."""
-    gap = 2 * (LINK_LENGTH_MM * math.cos(angle + LINK_OFFSET_RAD) - PAD_INSET_MM)
-    return float(np.interp(gap, (0., 100., _MESH_OPEN_MM), (0., 100., OPEN_WIDTH_MM)))
 
 
 def _add_gripper(spec):

@@ -10,9 +10,7 @@ from vai_robotics.ur5e.controllers import MAX_TICK_INTERVAL
 from vai_robotics.ur5e.rg2 import RG2
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
 from .. import DROID_HZ
-from .kinematics import (
-    DEFAULT_YAW_DEG, PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _forward, _pose,
-)
+from .kinematics import PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _forward, _pose
 
 
 def _closure(width_mm):
@@ -76,7 +74,7 @@ class PandaEpisode:
     actions: np.ndarray
 
 
-def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg=DEFAULT_YAW_DEG):
+def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg):
     """Convert one UR5e LeRobot episode to 15 Hz rows for pi05_droid_finetune.
 
     Both Cartesian and joint controllers record actual TCP poses and RG2 widths.

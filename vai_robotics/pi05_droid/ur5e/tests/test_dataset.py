@@ -10,7 +10,7 @@ from unittest.mock import patch
 import av
 import numpy as np
 
-from vai_robotics.pi05_droid.ur5e.dataset import export_dataset
+from vai_robotics.pi05_droid.ur5e.dataset import SETTINGS_FILE, export_dataset
 
 
 @unittest.skipUnless(find_spec("pyarrow") and find_spec("lerobot") and find_spec("lerobot.common"),
@@ -63,8 +63,10 @@ class DatasetTest(unittest.TestCase):
         import datasets
         from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 
-        counts = export_dataset(self.source, self.output, front="tripod", wrist="hand")
+        counts = export_dataset(self.source, self.output, yaw_deg=180., front="tripod", wrist="hand")
         self.assertEqual(counts, (2, 6))
+        self.assertEqual(json.loads((self.output / SETTINGS_FILE).read_text()), {
+            "source": "ur5e", "yaw_deg": 180., "front": "tripod", "wrist": "hand", "open_width_mm": 110.})
         with patch.object(datasets.config, "HF_DATASETS_CACHE", self.root / "cache"):
             result = LeRobotDataset("local/ur5e_droid", root=self.output,
                                     delta_timestamps={"actions": [i / 15 for i in range(16)]})
@@ -95,13 +97,13 @@ class DatasetTest(unittest.TestCase):
         episodes[1]["videos/observation.images.hand/from_timestamp"] = 23 / 50
         pq.write_table(pa.Table.from_pylist(episodes), path)
         with self.assertRaisesRegex(ValueError, "Missing .*hand frame for episode 1"):
-            export_dataset(self.source, self.output, front="tripod", wrist="hand")
+            export_dataset(self.source, self.output, yaw_deg=90., front="tripod", wrist="hand")
         self.assertFalse(self.output.exists())
 
     def test_invalid_destinations_and_camera_names_fail_before_conversion(self):
         self.output.mkdir()
         for path in (self.output, self.source / "nested"):
             with self.assertRaisesRegex(ValueError, "new output"):
-                export_dataset(self.source, path)
+                export_dataset(self.source, path, yaw_deg=90.)
         with self.assertRaisesRegex(ValueError, "Missing recorded"):
-            export_dataset(self.source, self.root / "missing")
+            export_dataset(self.source, self.root / "missing", yaw_deg=90.)

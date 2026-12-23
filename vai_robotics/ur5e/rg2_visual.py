@@ -16,6 +16,26 @@ LINK_LENGTH_MM = math.hypot(39.592, 38.177)
 LINK_OFFSET_RAD = math.atan2(38.177, 39.592)
 PAD_INSET_MM = 18.950 - 17.178
 OPEN_STOP_RAD = -0.558505
+_MESH_OPEN_MM = 2 * (LINK_LENGTH_MM * math.cos(OPEN_STOP_RAD + LINK_OFFSET_RAD) - PAD_INSET_MM)
+
+
+def rg2_angle(width_mm):
+    """Linkage angle in radians for a fingertip aperture, increasing as the RG2 closes."""
+    if not math.isfinite(width_mm):
+        raise ValueError("RG2 aperture must be finite")
+    # In the RG2 URDF each outer link connects its root to the finger pivot
+    # at (y=-39.592, z=38.177) mm. The counter-rotating pad remains parallel.
+    # Its inside face is 18.950 mm inboard of the finger pivot; the outer
+    # link root is 17.178 mm outboard of the gripper centre.
+    width_mm = max(0.0, min(OPEN_WIDTH_MM, width_mm))
+    projection = (width_mm / 2 + PAD_INSET_MM) / LINK_LENGTH_MM
+    return max(OPEN_STOP_RAD, math.acos(min(1.0, projection)) - LINK_OFFSET_RAD)
+
+
+def rg2_width_mm(angle):
+    """Aperture reported for a linkage angle. The meshes stop at 104 mm, where an RG2 reads 110 mm."""
+    gap = 2 * (LINK_LENGTH_MM * math.cos(angle + LINK_OFFSET_RAD) - PAD_INSET_MM)
+    return float(np.interp(gap, (0., 100., _MESH_OPEN_MM), (0., 100., OPEN_WIDTH_MM)))
 
 
 def normalize_visual_mount(value):
@@ -86,15 +106,7 @@ class RG2Preview:
 
 def set_rg2_width(model, width_mm):
     """Set the six visual link orientations before the caller's next MuJoCo forward."""
-    if not math.isfinite(width_mm):
-        raise ValueError("RG2 aperture must be finite")
-    # In the RG2 URDF each outer link connects its root to the finger pivot
-    # at (y=-39.592, z=38.177) mm. The counter-rotating pad remains parallel.
-    # Its inside face is 18.950 mm inboard of the finger pivot; the outer
-    # link root is 17.178 mm outboard of the gripper centre.
-    width_mm = max(0.0, min(OPEN_WIDTH_MM, width_mm))
-    projection = (width_mm / 2 + PAD_INSET_MM) / LINK_LENGTH_MM
-    angle = max(OPEN_STOP_RAD, math.acos(min(1.0, projection)) - LINK_OFFSET_RAD)
+    angle = rg2_angle(width_mm)
     c, s = math.cos(angle / 2), math.sin(angle / 2)
     for part in ("outer", "inner"):
         model.body(f"rg2_left_{part}").quat[:] = (c, -s, 0, 0)

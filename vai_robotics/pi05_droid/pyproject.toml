@@ -8,15 +8,12 @@ dependencies = [
     "ipython>=8",
     "matplotlib>=3.9",
     "mujoco==3.6.0",
-    "nanobind==2.13.0",
-    "networkx>=3.4",
     "numpy>=1.26",
     "opencv-python-headless==4.11.0.86",
     "openpi-client",
     "pillow>=11,<13",
     "pyzmq>=26",
     "scipy==1.15.3",
-    "termcolor>=2.4",
     "websockets==15.0.1",
 ]
 

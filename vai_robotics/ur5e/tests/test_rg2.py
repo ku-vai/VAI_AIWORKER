@@ -26,6 +26,30 @@ class RG2Test(unittest.TestCase):
         self.gripper.update(False)
         self.gripper.update(True)
 
+    def test_program_control_applies_the_first_state_and_changes(self):
+        for closed in (True, True, False):
+            self.gripper.drive(closed)
+            self.gripper._poll()
+        self.assertEqual(self.client.write_registers.call_args_list, [
+            call(0, [400, 0, 1], device_id=65), call(0, [400, 750, 1], device_id=65),
+        ])
+
+    def test_program_stop_interrupts_travel_even_before_it_shows_up_as_busy(self):
+        self.gripper.drive(True)
+        self.gripper._poll()
+        self.gripper._poll()  # The command is accepted, but feedback still reports an idle gripper.
+        self.gripper.stop()
+        self.gripper._poll()
+        self.feedback.registers = [480, 1]
+        self.gripper._poll()
+        self.assertEqual(self.client.write_registers.call_args_list[1:], [call(2, [8], device_id=65)])
+
+    def test_program_stop_leaves_foreign_travel_alone(self):
+        self.gripper.stop()
+        self.feedback.registers = [480, 1]
+        self.gripper._poll()
+        self.client.write_registers.assert_not_called()
+
     def test_quest_trigger_previews_then_drives_compute_box_only_after_a_new_press(self):
         device = QuestInput("localhost")
         device.receiver = Mock()

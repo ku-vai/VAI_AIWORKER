@@ -25,6 +25,7 @@ class RG2:
     MAX_FEEDBACK_WIDTH_MM = 120.0
     INPUT_TIMEOUT = 0.15
     FEEDBACK_TIMEOUT = 0.30
+    START_DELAY = 0.30  # A grip command may show up as busy only after a few polls.
 
     def __init__(self, host, *, port=502, force_n=DEFAULT_GRIP_FORCE_N, open_width_mm=DEFAULT_OPEN_WIDTH_MM):
         if not host or not host.strip():
@@ -43,6 +44,7 @@ class RG2:
         self._feedback_at = self._input_at = -math.inf
         self._status = "RG2 연결 대기"
         self._safety = False
+        self._commanded_at = self._halt_until = -math.inf
         self._reset_input()
 
     def _reset_input(self):
@@ -114,6 +116,30 @@ class RG2:
                 self._pending = (False, round(self._open_width_mm * 10)) if self._issued is True else None
             self._chord = bool(chord)
 
+    def drive(self, closed):
+        """Supply the wanted state every tick from a program. Unlike a button, it also applies the first state."""
+        now = time.monotonic()
+        with self._lock:
+            if self._safety or self._stop.is_set() or now - self._feedback_at >= self.FEEDBACK_TIMEOUT:
+                self._reset_input()
+                return
+            if now - self._input_at >= self.INPUT_TIMEOUT:
+                self._reset_input()
+            self._input_at = now
+            closed = bool(closed)
+            if closed != self._chord:
+                self._pending = closed, 0 if closed else round(self._open_width_mm * 10)
+                self._chord = closed
+                self._halt_until = -math.inf
+
+    def stop(self):
+        """Revoke control and interrupt travel that this session started."""
+        with self._lock:
+            now = time.monotonic()
+            if self._own_motion or now - self._commanded_at < self.START_DELAY:
+                self._halt_until = now + self.START_DELAY
+            self._reset_input()
+
     def wait_for_writes(self):
         """After update(None), drain an in-flight command during a mode change."""
         with self._write_gate:
@@ -129,6 +155,9 @@ class RG2:
             self._status = f"RG2 {self._width:.1f} mm"
             if self._safety:
                 self._status += f" · 안전 스위치 (0x{flags:04x})"
+            if busy and now < self._halt_until:
+                self._reset_input()
+                return 2, [8]
             if self._safety or self._stop.is_set() or now - self._input_at >= self.INPUT_TIMEOUT:
                 self._reset_input()
                 return
@@ -146,6 +175,7 @@ class RG2:
             self._issued, target_width = self._pending
             self._pending = None
             self._own_motion = True
+            self._commanded_at = now
             # Force (0.1 N), width (0.1 mm), grip in the same reference as 267.
             return 0, [self._force, target_width, 1]
 

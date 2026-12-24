@@ -45,7 +45,9 @@ class UR5eToPanda(PandaFrame):
             # A weak prior resolves the redundant seventh axis relative to reset.
             return np.concatenate([point - target, (hand * rotation.inv()).as_rotvec(), 1e-3 * (q - PANDA_RESET)])
 
-        result = least_squares(residual, PANDA_RESET, bounds=(PANDA_LOW, PANDA_HIGH), max_nfev=60)
+        # The prior is so weak that the search slows down before it settles. Stopping early makes the joints jump.
+        result = least_squares(residual, PANDA_RESET, bounds=(PANDA_LOW, PANDA_HIGH), max_nfev=500,
+                               ftol=1e-13, xtol=1e-10, gtol=1e-13)
         distance = np.linalg.norm(result.fun[:3])
         angle = np.linalg.norm(result.fun[3:6])
         if distance > .0005 or angle > .002:

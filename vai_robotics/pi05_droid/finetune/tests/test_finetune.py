@@ -154,8 +154,9 @@ class MergeTest(unittest.TestCase):
             weights = layer.init(jax.random.key(0), equation, x)
             w, a, b = (np.asarray(weights["params"][key]) for key in ("w", "lora_a", "lora_b"))
             folded = w + lora_change(f"PaliGemma/llm/layers/attn/{name}/w", a, b)
-            np.testing.assert_allclose(jnp.einsum(equation, x, folded), layer.apply(weights, equation, x), rtol=1e-3,
-                                       atol=1e-4, err_msg=name)
+            with jax.default_matmul_precision("highest"):  # A GPU rounds products to about 1e-3 by default.
+                np.testing.assert_allclose(jnp.einsum(equation, x, folded), layer.apply(weights, equation, x),
+                                           rtol=1e-3, atol=1e-4, err_msg=name)
 
 
 class ModelTest(unittest.TestCase):

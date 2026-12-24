@@ -13,6 +13,17 @@ from .controllers import HZ, MAX_TICK_INTERVAL
 from .sim import SCENE
 
 
+START_TOLERANCE_DEG = 2  # A return ends within 1 degree of each joint.
+
+
+def check_start(joints, expected_deg):
+    """Reject a demonstration that does not begin where the policy will. Its Panda joints would be shifted."""
+    off = np.abs(np.rad2deg(joints) - expected_deg)
+    if off.max() > START_TOLERANCE_DEG:
+        raise ValueError(f"시작 자세에서 벗어나 있습니다 (J{off.argmax() + 1} {off.max():.1f}°). "
+                         "시작 자세로 이동한 뒤 녹화하세요.")
+
+
 class InitialPoseReturn:
     @staticmethod
     def settings_path(robot_ip=None):

@@ -6,6 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.pi05_droid import DROID_HZ
+from vai_robotics.pi05_droid.ur5e.kinematics import _along_tool
 from vai_robotics.pi05_droid.ur5e.kinematics import FRANKA_RESPONSE, PANDA_RESET, RAD_PER_ACTION
 from vai_robotics.pi05_droid.ur5e.panda_to_ur5e import PandaToUR5e
 from vai_robotics.pi05_droid.ur5e.policy import DroidPolicy, Observation
@@ -29,6 +30,21 @@ def recording():
 
 
 class ConverterTest(unittest.TestCase):
+    def test_joints_follow_a_smooth_recorded_motion_without_jumps(self):
+        """The search for the redundant joint needs many iterations here. Stopped early, J3 jumped by 0.5 rad."""
+        start, *path = [(np.array(p[:3]), Rotation.from_quat(p[3:], scalar_first=True)) for p in [
+            [-0.48903, -0.15493, 0.25030, 0.01916, 0.69058, 0.72295, 0.00873],
+            [-0.70354, 0.09026, 0.07587, 0.02397, 0.61096, 0.78732, -0.07923],
+            [-0.70138, 0.09141, 0.08024, 0.02342, 0.61375, 0.78523, -0.07859],
+            [-0.69859, 0.09225, 0.08636, 0.02269, 0.61691, 0.78281, -0.07819],
+            [-0.69631, 0.09229, 0.09121, 0.02167, 0.61939, 0.78097, -0.07721],
+            [-0.69397, 0.09212, 0.09648, 0.02041, 0.62099, 0.77965, -0.07818],
+            [-0.69089, 0.09102, 0.10456, 0.01777, 0.62197, 0.77860, -0.08136],
+            [-0.68906, 0.08968, 0.10966, 0.01556, 0.62293, 0.77783, -0.08185]]]
+        converter = UR5eToPanda(_along_tool(start, .08), yaw_deg=180.)
+        joints = [converter.joint_position(_along_tool(pose, .08)) for pose in path]
+        self.assertLess(np.abs(np.diff(joints, axis=0)).max(), .04)
+
     def test_absolute_and_one_step_round_trip(self):
         for yaw in (-40., 0., 90.):
             encoder = UR5eToPanda(tcp(0), yaw_deg=yaw)

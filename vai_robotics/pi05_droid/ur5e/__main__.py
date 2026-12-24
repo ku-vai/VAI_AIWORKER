@@ -28,6 +28,8 @@ def parse_args(argv=None):
     convert.add_argument("--wrist", default="wrist", help="wrist camera name in the recording")
     convert.add_argument("--fingertip-offset-mm", type=float,
                          help="TCP to fingertips, default from experiment.toml. Use 0 for simulated demonstrations")
+    convert.add_argument("--start-joints-deg", type=float, nargs=6, metavar="J",
+                         help="pose in which every episode begins, default from experiment.toml")
     convert.add_argument("--skip-episodes", type=int, nargs="+", default=[], metavar="N", help="leave out bad takes")
     sim = commands.add_parser("sim", help="run inference in UR5e MuJoCo")
     windows = sim.add_mutually_exclusive_group()
@@ -81,8 +83,11 @@ def parse_args(argv=None):
 def _convert(args):
     from .dataset import export_dataset
 
-    offset = Experiment.load().fingertip_offset_mm if args.fingertip_offset_mm is None else args.fingertip_offset_mm
+    experiment = Experiment.load()
+    offset = experiment.fingertip_offset_mm if args.fingertip_offset_mm is None else args.fingertip_offset_mm
     episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG, fingertip_offset_mm=offset,
+                                      start_joints_deg=args.start_joints_deg or experiment.initial_joints_deg,
+                                      min_z_mm=experiment.min_z_mm,
                                       front=args.front, wrist=args.wrist, skip=args.skip_episodes)
     print(f"Saved {episodes} episodes and {frames} DROID frames at {DROID_HZ} Hz to {args.output}")
 

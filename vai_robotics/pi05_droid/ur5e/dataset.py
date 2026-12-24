@@ -7,6 +7,7 @@ import re
 import av
 import numpy as np
 
+from vai_robotics.ur5e.initial_pose import check_start
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
 
 from ..droid_dataset import moving_range, write_dataset
@@ -35,7 +36,8 @@ def _images(root, episode, camera, indices, fps):
     raise ValueError(f"Missing {camera} frame for episode {episode['episode_index']}")
 
 
-def _transitions(root, episode, **settings):
+def _transitions(root, episode, start_joints_deg, **settings):
+    """Return the converted episode and the measured TCP height of every recorded frame."""
     import pyarrow.parquet as pq
 
     columns = ["frame_index", "control.elapsed_s", "observation.eef_pose", "observation.state", "action"]
@@ -44,7 +46,9 @@ def _transitions(root, episode, **settings):
     if not np.array_equal(frames["frame_index"].to_numpy(), np.arange(episode["length"])):
         raise ValueError("Missing or unordered frames")
     elapsed, pose, state, action = (np.asarray(frames[key].to_pylist()) for key in columns[1:])
-    return convert_recording(elapsed.reshape(-1), pose, state, action, response=FRANKA_RESPONSE, **settings)
+    if start_joints_deg is not None:
+        check_start(state[0, :6], start_joints_deg)
+    return convert_recording(elapsed.reshape(-1), pose, state, action, response=FRANKA_RESPONSE, **settings), pose[:, 2]
 
 
 def _read_source(source, cameras):
@@ -69,9 +73,12 @@ def _read_source(source, cameras):
     return info["fps"], episodes
 
 
-def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, front="front", wrist="wrist", skip=()):
+def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints_deg=None, min_z_mm=None,
+                   front="front", wrist="wrist", skip=()):
     """Write a new local dataset, returning the numbers of episodes and 15 Hz transitions.
 
+    Every episode must begin at `start_joints_deg`, because the virtual Panda is placed relative to the start.
+    Steps below `min_z_mm`, which the policy cannot reach, are only counted.
     The settings are saved with it, since the rows alone do not reveal what they were made with.
     """
     source = Path(source).expanduser().resolve(strict=True)
@@ -92,7 +99,8 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, front="front
         try:
             if len(episode["tasks"]) != 1 or not episode["tasks"][0].strip():
                 raise ValueError("Each UR5e demonstration needs exactly one task.")
-            batch = _transitions(source, episode, yaw_deg=yaw_deg, fingertip_offset_m=fingertip_offset_mm / 1000)
+            batch, height = _transitions(source, episode, start_joints_deg, yaw_deg=yaw_deg,
+                                         fingertip_offset_m=fingertip_offset_mm / 1000)
             kept = moving_range(batch.path, batch.actions[:, 7])
             indices = batch.source_indices[kept]
             if not len(indices):
@@ -103,9 +111,13 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, front="front
         takes.append((episode, batch, kept, indices))
         report.append(dict(source_episode=index, task=episode["tasks"][0], steps=len(indices),
                            idle_steps_removed=len(batch.actions) - len(indices),
-                           clipped_steps=int(batch.clipped[kept].sum())))
+                           clipped_steps=int(batch.clipped[kept].sum()),
+                           lowest_tcp_mm=round(1000 * float(height[indices].min()), 1)))
+        if min_z_mm is not None:
+            report[-1]["steps_below_min_z"] = int((1000 * height[indices] < min_z_mm).sum())
         print("Episode {source_episode}: {steps} steps, {idle_steps_removed} idle removed, "
-              "{clipped_steps} too fast | {task}".format(**report[-1]), flush=True)
+              "{clipped_steps} too fast, {below} below min_z (lowest {lowest_tcp_mm} mm) | {task}".format(
+                  below=report[-1].get("steps_below_min_z", 0), **report[-1]), flush=True)
     if failed:
         raise ValueError("\n".join([*failed.values(), "Nothing was saved. To leave these episodes out, add "
                                     f"--skip-episodes {' '.join(map(str, sorted({*skip, *failed})))}"]))
@@ -116,7 +128,8 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, front="front
             yield episode["tasks"][0], zip(batch.joint_position[kept], batch.gripper_position[kept],
                                            batch.actions[kept], *views, strict=True)
 
-    settings = dict(source=source.name, yaw_deg=yaw_deg, fingertip_offset_mm=fingertip_offset_mm,
+    settings = dict(source=f"{source.parent.name}/{source.name}", yaw_deg=yaw_deg, fingertip_offset_mm=fingertip_offset_mm,
+                    start_joints_deg=start_joints_deg, min_z_mm=min_z_mm,
                     franka_response=list(FRANKA_RESPONSE), front=front, wrist=wrist, open_width_mm=OPEN_WIDTH_MM,
                     skipped=sorted(skip), episodes=report)
     return write_dataset(output, convert(), settings)

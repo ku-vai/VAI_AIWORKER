@@ -170,7 +170,7 @@ class RunnerTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv("MUJOCO_GL") == "osmesa", "Run with MUJOCO_GL=osmesa")
     def test_simulation_reobserves_and_exports_without_hardware(self):
         import cv2
-        infer = Mock(return_value=actions())
+        infer = Mock(return_value=actions(), model={"name": "pi05_droid"})
 
         @contextmanager
         def server(port):

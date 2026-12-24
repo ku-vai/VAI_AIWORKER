@@ -8,7 +8,8 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from vai_robotics.ur5e.recording_camera import RecordingCameras, parse_camera_endpoints
+from vai_robotics.ur5e.recording_camera import LocalRecordingCameras, RecordingCameras, parse_camera_endpoints
+from vai_robotics.ur5e.teleop import _parse_args
 
 
 def color_packet(*, stereo):
@@ -19,6 +20,59 @@ def color_packet(*, stereo):
     Image.fromarray(pixels).save(encoded, "PNG")
     return pickle.dumps({"cam": "wrist", "data": encoded.getvalue(), "format": "png",
                          "stereo": stereo, "stamp": 5.0})
+
+
+class FakeUsbCameras:
+    def __init__(self):
+        self.failing, self.reopened = False, 0
+
+    def snapshot(self):
+        time.sleep(.005)
+        if self.failing:
+            raise RuntimeError("disconnected")
+        return {name: np.full((4, 6, 3), value, np.uint8) for name, value in (("front", 1), ("wrist", 2))}
+
+    def reopen(self):
+        self.failing, self.reopened = False, self.reopened + 1
+
+
+class PolicyRecordingTests(unittest.TestCase):
+    REAL = ["--backend", "real", "--input", "quest", "--quest-host", "pc", "--robot-ip", "ur", "--for-pi05"]
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.005)
+
+    def ready(self, cameras):
+        try:
+            return cameras.snapshot()
+        except RuntimeError:
+            return None
+
+    def test_usb_cameras_deliver_without_blocking_and_recover(self):
+        usb = FakeUsbCameras()
+        with patch.object(LocalRecordingCameras, "RETRY_S", .01), LocalRecordingCameras(usb) as cameras:
+            self.wait_for(lambda: self.ready(cameras))
+            images = cameras.snapshot()
+            self.assertEqual({name: image[0, 0, 0] for name, image in images.items()}, {"front": 1, "wrist": 2})
+            usb.failing = True
+            self.wait_for(lambda: usb.reopened)
+            self.wait_for(lambda: self.ready(cameras))
+
+    def test_conditions_come_from_the_experiment_file(self):
+        from vai_robotics.pi05_droid.ur5e.experiment import Experiment
+
+        with patch.dict("os.environ", DISPLAY=":0"):
+            args = _parse_args([*self.REAL, "--gripper-ip", "rg2", "--record-task", "Lift the block"])
+            for extra in ([], ["--gripper-ip", "rg2"],
+                          ["--gripper-ip", "rg2", "--record-task", "x", "--record-camera", "wrist=tcp://cam:1"]):
+                with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+                    _parse_args([*self.REAL, *extra])
+        experiment = Experiment.load()
+        self.assertEqual((args.initial_joints_deg, args.gripper_force_n, args.wrist_exposure_ms, args.open_width_mm),
+                         (experiment.initial_joints_deg, experiment.gripper_force_n, experiment.wrist_exposure_ms, 110.))
 
 
 class RecordingCameraTests(unittest.TestCase):

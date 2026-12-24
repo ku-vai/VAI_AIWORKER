@@ -32,6 +32,7 @@ def connect_policy(port):
                 raise RuntimeError(f"OpenPI inference failed: {reply}")
             return msgpack_numpy.unpackb(reply)
 
+        infer.model = metadata.get("model", {"name": "pi05_droid"})  # for the record of an experiment
         yield infer
 
 

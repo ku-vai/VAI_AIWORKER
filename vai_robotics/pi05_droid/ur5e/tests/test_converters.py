@@ -6,8 +6,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.pi05_droid import DROID_HZ
-from vai_robotics.pi05_droid.ur5e.kinematics import PANDA_RESET, RAD_PER_ACTION
+from vai_robotics.pi05_droid.ur5e.kinematics import FRANKA_RESPONSE, PANDA_RESET, RAD_PER_ACTION
 from vai_robotics.pi05_droid.ur5e.panda_to_ur5e import PandaToUR5e
+from vai_robotics.pi05_droid.ur5e.policy import DroidPolicy, Observation
 from vai_robotics.pi05_droid.ur5e.ur5e_to_panda import UR5eToPanda, convert_recording
 
 
@@ -71,6 +72,25 @@ class ConverterTest(unittest.TestCase):
         joint_commands = np.column_stack([np.ones((len(poses), 6)), commands[:, -1]])
         joint_batch = convert_recording(elapsed, poses, state, joint_commands, yaw_deg=29.)
         np.testing.assert_array_equal(joint_batch.actions, batch.actions)
+
+    def test_policy_replays_the_demonstration_from_its_training_actions(self):
+        elapsed, poses, state, commands = recording()
+        batch = convert_recording(elapsed, poses, state, commands, yaw_deg=180., fingertip_offset_m=.08,
+                                  response=FRANKA_RESPONSE)
+        self.assertFalse(batch.clipped.any())
+        chunks = iter([batch.actions])
+
+        def infer(_):
+            actions = np.zeros((15, 8), np.float32)
+            chunk = next(chunks)
+            actions[:len(chunk)] = chunk
+            return {"actions": actions}
+
+        images = dict.fromkeys(("front", "wrist"), np.zeros((4, 4, 3), np.uint8))
+        policy = DroidPolicy(infer, tcp(0), "move", yaw_deg=180., horizon=len(batch.actions), fingertip_offset_m=.08)
+        prediction = policy.predict(Observation(tcp(0), np.zeros(6), 110., images))
+        for i, target in enumerate(prediction.targets, start=1):
+            self.assertPoseClose(target, tcp(i / 15))
 
     def test_nonuniform_recording_uses_real_time_and_drops_incomplete_step(self):
         elapsed, poses, state, commands = recording()

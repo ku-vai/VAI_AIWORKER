@@ -14,12 +14,14 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         prog="pi05_droid", description=__doc__,
-        epilog="For sim, check, shadow, real and convert see python -m vai_robotics.pi05_droid.ur5e --help.",
+        epilog="For sim, check, shadow, real and convert see python -m vai_robotics.pi05_droid.ur5e --help. "
+               "For fine-tuning and merging see python -m vai_robotics.pi05_droid.finetune --help.",
     )
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("download", help="download or verify the public checkpoint and tokenizer")
     server = commands.add_parser("serve", help="keep a local OpenPI server running")
     server.add_argument("--port", type=int, default=8805)
+    server.add_argument("--model", default="pi05_droid", help="public or merged model, default %(default)s")
     args = parser.parse_args(argv)
     try:
         if args.mode == "download":
@@ -30,7 +32,7 @@ def main(argv=None):
             parser.error("Specify a valid TCP port.")
         from .serve import serve
 
-        return serve(args.port)
+        return serve(args.port, args.model)
     except (RuntimeError, OSError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 

@@ -6,10 +6,10 @@ import time
 import numpy as np
 
 from vai_robotics.ur5e.real import RealUR5e
+from vai_robotics.ur5e.realsense import RealSenseCameras
 from vai_robotics.ur5e.recording_camera import RecordingCameras
 from vai_robotics.ur5e.rg2 import RG2
 from .policy import Observation
-from .realsense import RealSenseCameras
 
 
 @contextmanager

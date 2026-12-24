@@ -10,7 +10,7 @@ from vai_robotics.ur5e.controllers import MAX_TICK_INTERVAL
 from vai_robotics.ur5e.rg2 import RG2
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
 from .. import DROID_HZ
-from .kinematics import PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _forward, _pose
+from .kinematics import PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _along_tool, _forward, _pose
 
 
 def _closure(width_mm):
@@ -20,12 +20,17 @@ def _closure(width_mm):
     return np.maximum(0., 1. - width / OPEN_WIDTH_MM)
 
 
-def _actions(joints, target_width_mm):
-    velocity = np.diff(joints, axis=0) / RAD_PER_ACTION
-    invalid = np.flatnonzero(np.max(np.abs(velocity), axis=1) > 1. + 1e-6)
+def _actions(joints, target_width_mm, response=(1., 0.)):
+    """Return the commands that make a robot with this response follow the joints, and where they were cut to 1."""
+    steps = np.diff(joints, axis=0)
+    invalid = np.flatnonzero(np.max(np.abs(steps), axis=1) > RAD_PER_ACTION * (1. + 1e-6))
     if invalid.size:
         raise ValueError(f"Panda action at step {invalid[0]} exceeds {RAD_PER_ACTION} rad per 15 Hz step")
-    return np.column_stack([np.clip(velocity, -1., 1.), _closure(target_width_mm)]).astype(np.float32)
+    pull, momentum = response
+    previous = np.vstack([np.zeros_like(steps[:1]), steps[:-1]])
+    velocity = (steps - momentum * previous) / (pull * RAD_PER_ACTION)
+    clipped = np.max(np.abs(velocity), axis=1) > 1. + 1e-6
+    return np.column_stack([np.clip(velocity, -1., 1.), _closure(target_width_mm)]).astype(np.float32), clipped
 
 
 class UR5eToPanda(PandaFrame):
@@ -60,7 +65,7 @@ class UR5eToPanda(PandaFrame):
         if np.ndim(target_width_mm):
             raise ValueError("Expected one RG2 target width")
         joints = np.stack([self.joint_position(pose), self.joint_position(next_pose)])
-        return _actions(joints, target_width_mm)[0]
+        return _actions(joints, target_width_mm)[0][0]
 
 
 @dataclass(frozen=True)
@@ -72,14 +77,20 @@ class PandaEpisode:
     joint_position: np.ndarray
     gripper_position: np.ndarray
     actions: np.ndarray
+    clipped: np.ndarray  # The demonstration was faster than the response allows, so the action was cut to 1.
+    path: np.ndarray  # joint positions including the one after the last transition
 
 
-def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg):
+def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg, fingertip_offset_m=0., response=(1., 0.)):
     """Convert one UR5e LeRobot episode to 15 Hz rows for pi05_droid_finetune.
 
     Both Cartesian and joint controllers record actual TCP poses and RG2 widths.
     Infer arm labels from successive measured TCPs, keeping the recorded gripper
     command and camera index at or before each observation. Never cross episodes.
+
+    `response` and `fingertip_offset_m` mean the same as when a policy runs. Actions for training need
+    FRANKA_RESPONSE: the public checkpoint outputs the commands given to DROID's Franka, not the distance it
+    covered. Fine-tuned weights can only be averaged with the public ones if both speak this language.
     """
     times = np.asarray(elapsed_s, dtype=float)
     if times.ndim == 2 and times.shape[1] == 1:
@@ -111,6 +122,7 @@ def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg):
     indices = np.searchsorted(times, grid[:-1] + tolerance, side="right") - 1
     xyz = np.column_stack([np.interp(grid, times, axis) for axis in poses[:, :3].T])
     rotations = Slerp(times, Rotation.from_quat(poses[:, 3:], scalar_first=True))(grid)
+    xyz, rotations = _along_tool((xyz, rotations), fingertip_offset_m)
     converter = UR5eToPanda((xyz[0], rotations[0]), yaw_deg=yaw_deg)
     joints = np.empty((len(grid), 7))
     for i, pose in enumerate(zip(xyz, rotations, strict=True)):
@@ -118,11 +130,14 @@ def convert_recording(elapsed_s, eef_pose_wxyz, state, action, *, yaw_deg):
             joints[i] = converter.joint_position(pose)
         except ValueError as error:
             raise ValueError(f"Step {i} at {grid[i]:.3f} s: {error}") from error
+    actions, clipped = _actions(joints, action[indices, -1], response)
     measured = np.interp(grid[:-1], times, state[:, -1])
     return PandaEpisode(
         timestamps=grid[:-1],
         source_indices=indices,
         joint_position=joints[:-1].astype(np.float32),
         gripper_position=_closure(measured).astype(np.float32)[:, None],
-        actions=_actions(joints, action[indices, -1]),
+        actions=actions,
+        clipped=clipped,
+        path=joints,
     )

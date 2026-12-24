@@ -29,7 +29,7 @@ class RealSenseCameras:
         try:
             import pyrealsense2 as rs
         except ImportError as exc:
-            raise RuntimeError("Install pyrealsense2 in the policy client environment for USB cameras.") from exc
+            raise RuntimeError("Install pyrealsense2 in this Python environment for USB cameras.") from exc
 
         context = rs.context()
         hardware = {d.get_info(rs.camera_info.serial_number): d

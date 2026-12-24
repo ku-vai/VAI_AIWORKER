@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from vai_robotics.pi05_droid.ur5e.realsense import RealSenseCameras
+from vai_robotics.ur5e.realsense import RealSenseCameras
 
 
 def device(serial, name, usb):
@@ -108,7 +108,7 @@ class RealSenseTest(unittest.TestCase):
                     cameras.snapshot()
 
     def test_delayed_pair_is_rejected(self):
-        with RealSenseCameras() as cameras, patch("vai_robotics.pi05_droid.ur5e.realsense.time.monotonic",
+        with RealSenseCameras() as cameras, patch("vai_robotics.ur5e.realsense.time.monotonic",
                                                 side_effect=[0., .3]):
             with self.assertRaisesRegex(RuntimeError, "Stale"):
                 cameras.snapshot()

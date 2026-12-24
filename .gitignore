@@ -21,3 +21,7 @@ __pycache__/
 /vai_robotics/agentic/dashboard/dist/
 # Compatibility assets used only by an existing pre-migration process.
 /vai_robotics/ai_worker/static
+
+# Fine-tuned and merged models, about 13 GB each.
+/checkpoints/
+/datasets/pi05_droid/

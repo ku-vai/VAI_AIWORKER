@@ -93,6 +93,8 @@ def _argument_parser():
                         help="fixed return pose in J1–J6 order, in degrees")
     parser.add_argument("--record-camera", action="append", default=[], metavar="NAME=tcp://HOST:PORT",
                         help="AI Worker ZMQ RGB stream to record; repeat for multiple cameras")
+    parser.add_argument("--for-pi05", action="store_true",
+                        help="record with the USB cameras, start pose and gripper settings of pi05_droid/experiment.toml")
     return parser
 
 
@@ -134,6 +136,9 @@ def _parse_args(argv):
         parser.error("--record-max-seconds must be positive")
     if args.record_task is not None and not args.record_task.strip():
         parser.error("--record-task must contain a task description")
+    args.open_width_mm = args.wrist_exposure_ms = None
+    if args.for_pi05:
+        _match_policy(parser, args)
     from .recording_camera import parse_camera_endpoints
 
     try:
@@ -141,6 +146,35 @@ def _parse_args(argv):
     except ValueError as error:
         parser.error(str(error))
     return args
+
+
+def _match_policy(parser, args):
+    """Demonstrate under the conditions in which the policy will run, so that the two cannot drift apart."""
+    if args.backend != "real" or not args.gripper_ip or not args.show_panel:
+        parser.error("--for-pi05 requires --backend real, --gripper-ip and the desktop panel")
+    if args.record_camera or args.initial_joints_deg:
+        parser.error("--for-pi05 chooses the cameras and the start pose. Change them in experiment.toml")
+    if not args.record_task:
+        parser.error("--for-pi05 requires --record-task. The policy learns to follow this instruction")
+    from vai_robotics.pi05_droid.ur5e.experiment import Experiment
+    from .rg2_visual import OPEN_WIDTH_MM
+
+    experiment = Experiment.load()
+    args.initial_joints_deg = experiment.initial_joints_deg
+    args.gripper_force_n = experiment.gripper_force_n
+    args.wrist_exposure_ms = experiment.wrist_exposure_ms
+    args.open_width_mm = OPEN_WIDTH_MM  # The policy opens the gripper completely.
+
+
+def _recording_cameras(args, stack):
+    from .recording_camera import LocalRecordingCameras, RecordingCameras
+
+    if not args.for_pi05:
+        return stack.enter_context(RecordingCameras(args.camera_endpoints))
+    from .realsense import RealSenseCameras
+
+    return stack.enter_context(LocalRecordingCameras(
+        stack.enter_context(RealSenseCameras(wrist_exposure_ms=args.wrist_exposure_ms))))
 
 
 def _make_panel(args, dry_run, profile=None):
@@ -153,7 +187,7 @@ def _make_panel(args, dry_run, profile=None):
         quest_reverse_xy=DEFAULT_REVERSE_XY if args.input == "quest" else None,
         quest_profile=profile,
         robot_ip=args.robot_ip, command_mode=args.command_mode, control_law=args.control_law,
-        joint_rings=args.input == "spacemouse",
+        joint_rings=args.input == "spacemouse", open_width_mm=args.open_width_mm,
     )
 
 
@@ -209,10 +243,9 @@ def main(argv=None):
         if panel is not None:
             from .demonstrations import DemonstrationRecording
             from .initial_pose import InitialPoseReturn
-            from .recording_camera import RecordingCameras
 
             stack.callback(panel.close)
-            cameras = stack.enter_context(RecordingCameras(args.camera_endpoints))
+            cameras = _recording_cameras(args, stack)
             recording = DemonstrationRecording(args.record_dir or "datasets/ur5e", simulation=simulation,
                                                task=args.record_task or "UR5e teleoperation", cameras=cameras,
                                                max_seconds=args.record_max_seconds or 120,
@@ -225,9 +258,10 @@ def main(argv=None):
         stack.enter_context(device)
         gripper = None
         if args.gripper_ip:
-            from .rg2 import RG2
+            from .rg2 import DEFAULT_OPEN_WIDTH_MM, RG2
 
-            gripper = stack.enter_context(RG2(args.gripper_ip, force_n=args.gripper_force_n))
+            gripper = stack.enter_context(RG2(args.gripper_ip, force_n=args.gripper_force_n,
+                                              open_width_mm=args.open_width_mm or DEFAULT_OPEN_WIDTH_MM))
         stack.enter_context(backend)
         try:
             run_teleop(device, backend, sim=simulation, dry_run=dry_run, panel=panel, gripper=gripper,

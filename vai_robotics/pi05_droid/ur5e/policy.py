@@ -6,7 +6,7 @@ import numpy as np
 
 from .. import HORIZON
 from ..policy import infer_actions, prepare_inputs
-from .kinematics import FRANKA_RESPONSE
+from .kinematics import FRANKA_RESPONSE, _along_tool
 from .panda_to_ur5e import PandaToUR5e, UR5eTargets
 from .ur5e_to_panda import UR5eToPanda
 
@@ -49,11 +49,6 @@ class Prediction:
                 xyz, rot = xyz + rot.apply(offset), rot * alignment
             simulation.step((xyz, rot), closed=bool(closed))
             yield simulation.joints().copy()
-
-
-def _along_tool(pose, distance_m):
-    xyz, rotation = pose
-    return xyz + rotation.apply([0, 0, distance_m]), rotation
 
 
 class DroidPolicy:

@@ -2,3 +2,5 @@
 pyspacemouse==2.1.0
 ur-rtde==1.6.5
 pymodbus==3.11.4
+# Only for --for-pi05, which records the USB cameras of the policy.
+pyrealsense2==2.56.5.9235

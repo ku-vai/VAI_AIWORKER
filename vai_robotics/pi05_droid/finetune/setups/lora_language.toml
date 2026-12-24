@@ -1,0 +1,19 @@
+# 기본 셋업. 언어 모델은 LoRA로, 영상 인코더와 동작 전문가는 전체를 학습한다.
+# RETAIN에서 중요한 언어 모델의 변화를 α로 조절하면서 48 GB GPU 하나에 들어간다.
+# 언어 모델까지 전체를 학습한 논문의 방식(full)을 메모리에 맞게 줄인 것이다.
+
+trains = "lora_language"
+
+# 학습 길이와 학습률. RETAIN 논문의 접시 과제, task-FT 값 (arXiv 2512.08333 부록)
+steps = 1500
+batch_size = 32
+warmup_steps = 500
+decay_steps = 5000
+peak_lr = 3e-5
+end_lr = 2e-6
+
+task_share = 1.0  # 우리 시연만으로 학습한다
+ema_decay = 0.99  # 가중치의 이동 평균을 저장한다. OpenPI 기본값. 논문에는 언급이 없다. 0이면 끈다
+ignore_padding = true  # 실제 동작 8개만 학습한다. OpenPI는 모델의 32칸을 맞추려고 0으로 채운 24칸도 함께 학습하는데,
+                       # 공개 모델에서 손실의 90% 이상이 그 칸에서 나온다. false면 OpenPI와 같다
+seed = 42         # OpenPI 기본값

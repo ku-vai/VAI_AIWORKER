@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 
 from .. import DROID_HZ, HORIZON
+from ..models import PUBLIC, Model, find_model
 from ..policy import connect_policy
 from .experiment import Experiment
 from .hardware import connect, feedback
@@ -25,6 +26,9 @@ def parse_args(argv=None):
     convert.add_argument("--output", type=Path, required=True, help="new local LeRobot v2.1 dataset directory")
     convert.add_argument("--front", default="front", help="front camera name in the recording")
     convert.add_argument("--wrist", default="wrist", help="wrist camera name in the recording")
+    convert.add_argument("--fingertip-offset-mm", type=float,
+                         help="TCP to fingertips, default from experiment.toml. Use 0 for simulated demonstrations")
+    convert.add_argument("--skip-episodes", type=int, nargs="+", default=[], metavar="N", help="leave out bad takes")
     sim = commands.add_parser("sim", help="run inference in UR5e MuJoCo")
     windows = sim.add_mutually_exclusive_group()
     windows.add_argument("--viewer", action="store_true", help="open MuJoCo and replay the trajectory after inference")
@@ -37,6 +41,7 @@ def parse_args(argv=None):
                       help="every run is saved to a new directory in here, default %(default)s")
     for runner in (sim, shadow, real):
         runner.add_argument("--prompt", default="Move the gripper above the red block.")
+        runner.add_argument("--model", help="merged model in checkpoints/pi05_droid, default the public one")
         runner.add_argument("--port", type=int, help="reuse a localhost OpenPI server instead of loading locally")
         runner.add_argument("--seed", type=int, help="seed of the policy's action noise, default a new one per start")
     for runner in (sim, shadow):
@@ -61,6 +66,8 @@ def parse_args(argv=None):
     if args.mode in ("sim", "shadow", "real"):
         if args.seed is not None and (args.port is not None or not 0 <= args.seed < 2 ** 32):
             parser.error("Expected a seed from 0 to 4294967295, without --port. A server keeps its own noise.")
+        if args.model is not None and args.port is not None:
+            parser.error("Choose the model of a server with serve --model, not here.")
         if args.seed is None and args.port is None:
             args.seed = secrets.randbits(32)
         if not args.prompt.strip():
@@ -74,8 +81,9 @@ def parse_args(argv=None):
 def _convert(args):
     from .dataset import export_dataset
 
-    episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG,
-                                      front=args.front, wrist=args.wrist)
+    offset = Experiment.load().fingertip_offset_mm if args.fingertip_offset_mm is None else args.fingertip_offset_mm
+    episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG, fingertip_offset_mm=offset,
+                                      front=args.front, wrist=args.wrist, skip=args.skip_episodes)
     print(f"Saved {episodes} episodes and {frames} DROID frames at {DROID_HZ} Hz to {args.output}")
 
 
@@ -91,13 +99,25 @@ def _check(args):
     print("RG2 (mm)", obs.width_mm, "| RGB", {k: v.shape for k, v in obs.images.items()})
 
 
-def _load_policy(args, resources):
+def _find_policy(args, resources, **robot):
+    """Return the model and a function that loads it, after checking that it was made for this robot setup."""
     if args.port is not None:
-        return resources.enter_context(connect_policy(args.port))
-    from ..serve import load_policy
+        infer = resources.enter_context(connect_policy(args.port))
+        model = Model(Path(infer.model.get("path", "")), infer.model)
+    else:
+        model = find_model(args.model or PUBLIC)
+    model.check_robot(yaw_deg=YAW_DEG, **robot)
+    print("Model", model.name)
+    if args.port is not None:
+        return model, lambda: infer
 
-    print("Noise seed", args.seed)
-    return load_policy(args.seed).infer
+    def load():
+        from ..serve import load_policy
+
+        print("Noise seed", args.seed)
+        return load_policy(args.seed, model).infer
+
+    return model, load
 
 
 def _run_real(args):
@@ -111,12 +131,14 @@ def _run_real(args):
     experiment = Experiment.load()
     limits = Limits(experiment.min_z_mm / 1000, experiment.reach_mm / 1000)
     with ExitStack() as resources:
+        model, load = _find_policy(args, resources, fingertip_offset_mm=experiment.fingertip_offset_mm)
         arm, gripper, cameras = resources.enter_context(connect(
             args.robot_ip, args.gripper_ip, force_n=experiment.gripper_force_n, open_width_mm=OPEN_WIDTH_MM,
             max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), **_cameras(args, experiment)))
         window = resources.enter_context(open_window(args.prompt, interactive=True, module="real_window_app"))
-        settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed} | experiment.record()
-        print("Settings", settings)
+        settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed,
+                    "model": model.record()} | experiment.record()
+        print("Settings", settings | {"model": model.name})
         recorder = resources.enter_context(RealRecorder(args.record_dir.resolve(), settings))
         session = resources.enter_context(RealSession(
             arm, gripper, cameras, window, yaw_deg=YAW_DEG, chunks=experiment.predictions,
@@ -126,7 +148,7 @@ def _run_real(args):
         print(f"Connected. TCP {session.tool_length_mm:.0f} mm from the flange, fingertips "
               f"{experiment.fingertip_offset_mm:g} mm further, reset pose at (mm) "
               f"{(1000 * session.reset_pose[0]).round()}. The robot moves only after START or RESET.")
-        session.serve(_load_policy(args, resources))
+        session.serve(load())
 
 
 def _run_policy(args):
@@ -138,11 +160,14 @@ def _run_policy(args):
         os.environ.setdefault("MUJOCO_GL", "osmesa")  # before MuJoCo is imported
         from .simulation import Simulation
 
-        infer = _load_policy(args, resources)
+        experiment = Experiment.load() if args.mode == "shadow" else None
+        # The simulation always moves the tool about the flange.
+        robot = {"fingertip_offset_mm": experiment.fingertip_offset_mm} if experiment else {}
+        _, load = _find_policy(args, resources, **robot)
+        infer = load()
         if args.mode == "sim":
             robot = SimRobot(resources.enter_context(Simulation()))
         else:
-            experiment = Experiment.load()
             options["fingertip_offset_m"] = experiment.fingertip_offset_mm / 1000
             sim = resources.enter_context(Simulation(objects=False))
             read = resources.enter_context(feedback(args.robot_ip, args.gripper_ip, **_cameras(args, experiment)))

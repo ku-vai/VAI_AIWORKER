@@ -36,6 +36,11 @@ def _forward(q):
     return xyz + (.107 + .1034) * axes[:, 2], Rotation.from_matrix(axes) * _HAND
 
 
+def _along_tool(pose, distance_m):
+    xyz, rotation = pose
+    return xyz + rotation.apply(np.array([0, 0, distance_m])), rotation
+
+
 def _pose(pose):
     xyz, rotation = pose
     xyz = np.asarray(xyz, dtype=float)

@@ -114,7 +114,7 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid ser
 
 1. 시작 시 UR5e TCP를 가상 Panda의 DROID 초기 자세와 정렬한다. 시뮬레이션에서는 플랜지를 기준점으로 쓴다. Panda의 +X는 UR5e 베이스의 −X에 대응한다(yaw 180°, [rig.py](ur5e/rig.py)의 `YAW_DEG`).
 2. 매번 현재 TCP에서 가상 Panda의 역기구학을 풀고, RG2의 110 mm를 완전 열림으로 가정해 닫힘 비율을 계산한다. 역기구학 오차가 0.5 mm 또는 0.002 rad를 넘으면 중단한다.
-3. 모델 출력은 15×8이다. [DROID 제어기](https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py#L79-L90)에 맞춰 앞의 일곱 값 중 절댓값이 1을 넘는 축이 있으면 일곱 값을 같은 비율로 줄인다. 각 값에 0.2 rad를 곱해 가상 Panda 자세를 갱신한다. 마지막 값이 0.5보다 크면 닫힘으로 해석한다.
+3. 모델 출력은 15×8이다. [DROID 제어기](https://github.com/droid-dataset/droid/blob/main/droid/robot_ik/robot_ik_solver.py#L79-L90)에 맞춰 앞의 일곱 값에 0.2 rad를 곱해 가상 Panda 자세를 갱신한다. 1을 넘는 값은 OpenPI처럼 관절마다 자른다. 마지막 값이 0.5보다 크면 닫힘으로 해석한다.
 4. Panda 순기구학으로 얻은 상대 변위를 UR5e의 TCP 목표로 변환한다. 가상 Panda는 DROID의 Franka가 같은 명령에 실제로 움직인 만큼 움직인다([Franka의 반응](#franka의-반응)). 목표는 MuJoCo 위치 제어기로 추종한다. 이 변환은 다른 로봇에서 학습한 정책을 살펴보기 위한 근사다. 화면에 보이는 도달 동작만으로 실제 충돌 회피나 작업 성공을 판단할 수 없다.
 
 ### UR5e 패키지 구성
@@ -127,9 +127,10 @@ uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid ser
 | [scene.py](ur5e/scene.py), [simulation.py](ur5e/simulation.py) | 접촉이 있는 MuJoCo 모델과 제어 |
 | [runner.py](ur5e/runner.py), [recording.py](ur5e/recording.py) | 관측·추론·실행 반복과 결과 저장 |
 | [window.py](ur5e/window.py), [window_app.py](ur5e/window_app.py), [panel.py](ur5e/panel.py) | MuJoCo 창과 화면 구성 |
-| [hardware.py](ur5e/hardware.py), [realsense.py](ur5e/realsense.py) | 실기와 카메라 연결 |
+| [hardware.py](ur5e/hardware.py), [realsense.py](../ur5e/realsense.py) | 실기와 카메라 연결 |
 | [real_session.py](ur5e/real_session.py), [real_window_app.py](ur5e/real_window_app.py) | 실기 구동 루프와 조작 창 |
 | [dataset.py](ur5e/dataset.py) | 시연 데이터 변환 |
+| [finetune](finetune/README.md), [models.py](models.py) | 파인튜닝, RETAIN 병합, 저장된 모델 찾기 |
 
 팔 제어 계산과 RG2의 폭·각도 계산은 텔레옵 시뮬레이터와 공용인 [servo.py](../ur5e/servo.py), [rg2_visual.py](../ur5e/rg2_visual.py)에 있다.
 
@@ -170,16 +171,17 @@ print(targets.tcp[0], targets.width_mm[0], targets.closed[0])
 
 ```bash
 uv run --locked --project vai_robotics/pi05_droid -m vai_robotics.pi05_droid.ur5e convert \
-  --source datasets/ur5e/sim/eef-delta-position \
-  --output datasets/ur5e/finetune/local/ur5e_droid \
+  --source datasets/ur5e/real/eef-delta-position \
+  --output datasets/pi05_droid/my_task \
   --front front --wrist wrist
 ```
 
-- 출력은 현재 OpenPI 환경이 읽는 **LeRobot v2.1**이다. 원본 디렉터리 밖에 새 경로를 지정한다. 모든 에피소드의 변환이 성공해야 결과가 저장된다. 사용한 yaw, 카메라 이름, RG2 열림 폭, 원본 폴더 이름은 `meta/ur5e_conversion.json`에 함께 저장된다. yaw가 다른 데이터는 섞어 학습하지 않는다.
+- 출력은 현재 OpenPI 환경이 읽는 **LeRobot v2.1**이다. 원본 디렉터리 밖에 새 경로를 지정한다. 변환할 수 없는 에피소드가 있으면 모두 표시하고 아무것도 저장하지 않는다. `--skip-episodes`로 빼고 다시 실행한다. 사용한 yaw, 손끝 거리, Franka의 반응, 카메라 이름과 에피소드별 스텝 수는 `meta/vai_dataset.json`에 함께 저장된다.
 - 매 에피소드의 첫 자세에서 정렬을 새로 시작한다. `control.elapsed_s`를 기준으로 50 Hz 기록을 15 Hz로 맞춘다. 실측 `observation.eef_pose`의 xyz는 선형 보간하고 wxyz 쿼터니언은 구면 선형 보간한다. 제어 주기가 0.12초보다 길게 끊긴 구간은 변환을 중단한다.
-- TCP 모드와 관절 모드 모두 연속된 **실측 자세**로 팔 동작을 추정한다. `actions[t, :7] = (q[t+1] - q[t]) / 0.2`이며 UR5e 제어기에 보낸 원본 목표와 차이가 날 수 있다. 한 축이라도 스텝당 0.2 rad를 초과하면 오류를 낸다. 다음 관측이 없는 마지막 시점은 제외한다.
+- TCP 모드와 관절 모드 모두 연속된 **실측 자세**로 팔 동작을 추정한다. 가상 Panda가 그 자세를 따라가게 하는 명령을 [Franka의 반응](#franka의-반응)에서 거꾸로 구한다. 1을 넘는 명령은 자르고 그 스텝 수를 표시한다. 한 스텝에 0.2 rad 넘게 움직이면 오류를 낸다. 앞뒤의 멈춘 구간과, 다음 관측이 없는 마지막 시점은 제외한다.
+- `--fingertip-offset-mm`은 TCP에서 손끝까지의 거리다. 생략하면 [experiment.toml](experiment.toml)의 값을 쓴다. 시뮬레이션에서 녹화한 시연에는 0을 준다.
 - `gripper_position`은 보간한 실측 폭을, `actions[:, 7]`은 해당 시각까지의 마지막 명령 폭을 닫힘 비율로 변환한다. 영상도 해당 시각까지의 마지막 프레임을 사용한다. [OpenPI 입력 변환](https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/training/config.py#L427-L463)이 외부 카메라 필드 두 개를 요구하므로 전면 영상을 두 필드에 저장한다. 모델은 첫 전면 영상과 손목 영상을 사용한다.
-- [pi05_droid_finetune 설정](https://github.com/Physical-Intelligence/openpi/blob/215abfb217dbac7d5f1273282331b9b1866c0479/src/openpi/training/config.py#L896-L918)에서 위 예제의 `HF_LEROBOT_HOME`은 `$PWD/datasets/ur5e/finetune`, `repo_id`는 `local/ur5e_droid`다. 기존 DROID 정규화 통계를 사용한다. 파일에는 프레임당 8개 값을 저장하며 학습 로더가 16스텝씩 묶는다. 기본 추론 모델은 15스텝을 출력한다.
+- 학습과 병합은 [파인튜닝 안내](finetune/README.md)를 따른다. 기존 DROID 정규화 통계를 사용한다.
 
 영상 없이 수치만 변환할 때는 [convert_recording](ur5e/ur5e_to_panda.py)에 한 에피소드의 배열 네 개를 전달한다. 결과의 `source_indices`로 해당 관측 시점의 원본 프레임을 찾을 수 있다.
 
@@ -231,7 +233,7 @@ uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_roboti
 | 목표를 모두 더함 | 129 mm | 321% |
 | 지금 방식 | 20 mm | 91% |
 
-`DroidPolicy`를 쓰는 모든 실행(`sim`, `shadow`, `real` 등)에 적용된다. `convert`로 만든 학습 데이터는 도달한 위치의 차이를 동작으로 기록하므로, 그 데이터로 미세조정한 모델에는 이 반응을 쓰면 안 된다.
+`DroidPolicy`를 쓰는 모든 실행(`sim`, `shadow`, `real` 등)에 적용된다. `convert`는 이 반응을 거꾸로 계산해 학습할 명령을 만든다. 그래서 파인튜닝한 모델과 병합한 모델도 공개 모델과 똑같이 실행한다. 이 값을 바꾸면 데이터를 다시 변환해야 한다.
 
 ## 실기 구동
 
@@ -264,7 +266,7 @@ uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_roboti
 | `trajectory.jsonl`, `observations/` | 추론마다 정책의 출력과 목표, 정책에 들어간 영상 |
 | `states.jsonl` | 측정한 관절과 TCP |
 
-정책은 손끝을 중심으로 손을 움직이고 기울인다. 로봇의 active TCP가 손끝보다 위에 있으면 `fingertip_offset_mm`에 TCP에서 손끝까지의 거리를 준다(`shadow`와 `real`). 펜던트의 TCP는 바꾸지 않는다. `min_z_mm`과 표시되는 위치는 계속 active TCP 기준이다. `convert`와 `sim`에는 아직 적용되지 않는다.
+정책은 손끝을 중심으로 손을 움직이고 기울인다. 로봇의 active TCP가 손끝보다 위에 있으면 `fingertip_offset_mm`에 TCP에서 손끝까지의 거리를 준다(`shadow`, `real`, `convert`). 펜던트의 TCP는 바꾸지 않는다. `min_z_mm`과 표시되는 위치는 계속 active TCP 기준이다. `sim`에는 적용되지 않는다.
 
 손목 영상이 하얗게 날아가면 `wrist_exposure_ms`로 USB D405의 노출을 고정한다. 프로그램을 끝내면 자동 노출로 돌아간다.
 

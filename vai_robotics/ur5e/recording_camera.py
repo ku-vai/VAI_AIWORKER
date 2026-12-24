@@ -157,3 +157,43 @@ class RecordingCameras:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class LocalRecordingCameras(RecordingCameras):
+    """Read the policy's USB cameras in a thread, since waiting for a frame would hold up the control loop.
+
+    `cameras` is an opened RealSenseCameras. After a USB disconnect it is opened again between episodes.
+    """
+
+    RETRY_S = 2.
+
+    def __init__(self, cameras):
+        super().__init__(dict.fromkeys(("front", "wrist")))
+        self._cameras = cameras
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                images = self._cameras.snapshot()
+            except Exception as exc:
+                self._set_failure(f"Recording cameras: {exc}")
+                self._stop.wait(self.RETRY_S)
+                if not self._stop.is_set():
+                    self._reopen()
+                continue
+            received = time.monotonic()
+            for image in images.values():
+                image.setflags(write=False)
+            with self._lock:
+                self._frames = {name: (received, image) for name, image in images.items()}
+                self._failure = None
+
+    def _reopen(self):
+        try:
+            self._cameras.reopen()
+        except Exception as exc:
+            self._set_failure(f"Recording cameras: {exc}")
+
+    def _set_failure(self, message):
+        with self._lock:
+            self._failure = message

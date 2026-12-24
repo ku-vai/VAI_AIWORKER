@@ -38,6 +38,13 @@ def rg2_width_mm(angle):
     return float(np.interp(gap, (0., 100., _MESH_OPEN_MM), (0., 100., OPEN_WIDTH_MM)))
 
 
+def fingertip_rise_mm(width_mm):
+    """How much higher the fingertips are than on the closed gripper, up to 44 mm."""
+    gap = np.interp(width_mm, (0., 100., OPEN_WIDTH_MM), (0., 100., _MESH_OPEN_MM))
+    closed, angle = rg2_angle(0.) + LINK_OFFSET_RAD, rg2_angle(float(gap)) + LINK_OFFSET_RAD
+    return LINK_LENGTH_MM * (math.sin(closed) - math.sin(angle))
+
+
 def normalize_visual_mount(value):
     """Return flange-frame (x, y, z) in mm and fixed-axis (roll, pitch, yaw) in degrees."""
     if isinstance(value, Real):

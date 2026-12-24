@@ -17,6 +17,7 @@ from vai_robotics.pi05_droid.ur5e.real_session import Limits, RealSession
 from vai_robotics.pi05_droid.ur5e import real_session
 from vai_robotics.pi05_droid.ur5e.recording import RealRecorder
 from vai_robotics.ur5e.real import RealUR5e
+from vai_robotics.ur5e.rg2_visual import fingertip_rise_mm
 from .fake_robot import START, FakeArm, FakeCameras, FakeGripper, FakeRTDE
 
 
@@ -145,11 +146,42 @@ class RealSessionTest(unittest.TestCase):
 
     def test_lowest_height_holds(self):
         low = FakeArm().pose()[0][2] - .01
+        self.gripper.width_mm = 0.
         self.open(limits=Limits(low, .25), chunks=2, horizon=8)
         self.start()
         self.assert_stopped("Finished.")
         heights = np.array([xyz[2] for _, xyz, _ in self.arm.commands])
         self.assertGreaterEqual(heights.min(), low - 1e-9)
+
+    def test_open_gripper_may_go_lower_and_rises_while_it_closes(self):
+        class SlowGripper(FakeGripper):
+            def drive(self, closed):
+                self.driven.append(closed)
+                self.width_mm = max(0., self.width_mm - 1.5) if closed else 110.
+
+        def infer(inputs):
+            self.close_gripper = float(self.calls > 3)
+            return RealSessionTest.infer(self, inputs)
+
+        low = FakeArm().pose()[0][2] - .001
+        self.gripper, self.joint_velocity = SlowGripper(), .6
+        fingertips, command = [], self.arm.command
+
+        def record(xyz, rotation):
+            fingertips.append((xyz[2] + fingertip_rise_mm(self.gripper.width_mm) / 1000 - low, xyz[2] - low))
+            command(xyz, rotation)
+
+        self.arm.command = record
+        with patch.object(self, "infer", infer):
+            self.open(limits=Limits(low, .25), chunks=8, horizon=8, use_gripper=True)
+            self.start()
+            self.assert_stopped("Finished.")
+        above_table, height = np.array(fingertips).T
+        self.assertLess(height.min(), -.03)
+        self.assertGreater(above_table.min(), -1e-9)
+        self.assertAlmostEqual(height[-1], 0., delta=1e-4)
+        self.assertEqual(self.gripper.width_mm, 0.)
+        self.assertLess(np.abs(np.diff(height)).max(), .015)
 
     def test_stop_during_inference_discards_its_result(self):
         self.delay = .4
@@ -235,6 +267,7 @@ class RealSessionTest(unittest.TestCase):
 
     def test_reset_through_the_table_is_refused(self):
         lowest = self.arm.pose()[0][2] - .02
+        self.gripper.width_mm = 0.
         self.open(limits=Limits(lowest, .25))
         self.arm.q = START + [0, 1.4, 1.3, 0, 0, 0]  # Both ends are high enough, the way between them is not.
         self.assertGreater(self.arm.pose()[0][2], lowest)

@@ -22,7 +22,7 @@ class Experiment:
     wrist_exposure_ms: float | None
     use_gripper: bool
     gripper_force_n: float
-    min_z_mm: float
+    min_z_closed_mm: float
     reach_mm: float
     stop_lag_mm: float
     stop_lag_rad: float
@@ -55,7 +55,7 @@ class Experiment:
         check("wrist_exposure_ms", lambda value: value == "auto" or number(1, 60)(value), '1 to 60 or "auto"')
         check("use_gripper", lambda value: isinstance(value, bool), "true or false")
         check("gripper_force_n", number(3, 40), "3 to 40")
-        check("min_z_mm", lambda value: number(-math.inf, math.inf)(value) and math.isfinite(value), "a finite height")
+        check("min_z_closed_mm", lambda value: number(-math.inf, math.inf)(value) and math.isfinite(value), "a finite height")
         for name in ("reach_mm", "stop_lag_mm", "stop_lag_rad"):
             check(name, positive, "a positive number")
         if values["wrist_exposure_ms"] == "auto":

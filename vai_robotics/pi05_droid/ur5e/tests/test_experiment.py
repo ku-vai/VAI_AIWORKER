@@ -32,8 +32,8 @@ class ExperimentTest(unittest.TestCase):
         self.assertIsNone(self.load("wrist_exposure_ms = 33", 'wrist_exposure_ms = "auto"').wrist_exposure_ms)
 
     def test_missing_unknown_and_invalid_values_are_refused(self):
-        for old, new, message in (("min_z_mm = ", "# ", "min_z_mm"), ("min_z_mm = ", "speed = 1\nmin_z_mm = ", "speed"),
-                                  ("min_z_mm = 51", "min_z_mm = nan", "min_z_mm"),
+        for old, new, message in (("min_z_closed_mm = ", "# ", "min_z_closed_mm"), ("min_z_closed_mm = ", "speed = 1\nmin_z_closed_mm = ", "speed"),
+                                  ("min_z_closed_mm = 51", "min_z_closed_mm = nan", "min_z_closed_mm"),
                                   ("gripper_force_n = 20", "gripper_force_n = 50", "gripper_force_n"),
                                   ("use_gripper = true", "use_gripper = 1", "use_gripper"),
                                   ("reach_mm = inf", "reach_mm = 0", "reach_mm")):
@@ -64,7 +64,7 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(hardware["max_lead"], (experiment.stop_lag_mm / 1000, experiment.stop_lag_rad))
         self.assertEqual(options["chunks"], experiment.predictions)
         self.assertEqual(options["horizon"], experiment.steps_per_prediction)
-        self.assertEqual(options["limits"], Limits(experiment.min_z_mm / 1000, experiment.reach_mm / 1000))
+        self.assertEqual(options["limits"], Limits(experiment.min_z_closed_mm / 1000, experiment.reach_mm / 1000))
         self.assertEqual(options["fingertip_offset_m"], experiment.fingertip_offset_mm / 1000)
         self.assertEqual(options["use_gripper"], experiment.use_gripper)
         self.assertEqual(options["reset_deg"], experiment.initial_joints_deg)

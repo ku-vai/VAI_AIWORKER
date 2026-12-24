@@ -59,7 +59,7 @@ pi05-ur5e convert --source datasets/ur5e/real/put-the-green-pepper-in-the-steel-
 - 태스크마다 따로 변환한다. 학습할 때 `--data`에 여러 개를 줄 수 있고, `--holdout-episodes`는 태스크마다 마지막 시연을 떼어 놓는다.
 - 앞뒤의 멈춘 구간을 잘라낸다. 중간에 멈춘 구간은 남긴다.
 - 시작 자세에서 2° 넘게 벗어나 시작한 시연은 거부한다. 다른 자세에서 모은 데이터는 `--start-joints-deg`로 그 자세를 지정한다.
-- `below min_z`는 TCP가 [experiment.toml](../experiment.toml)의 `min_z_mm`보다 낮았던 스텝 수다. 실기에서는 이 높이에서 목표가 잘리므로 정책이 그 동작을 따라 할 수 없다.
+- `too low`는 TCP가 그 순간의 그리퍼 폭에서 허용하는 최저 높이([experiment.toml](../experiment.toml)의 `min_z_closed_mm`에서 계산)보다 낮았던 스텝 수다. 실기에서는 목표가 잘리므로 정책이 그 동작을 따라 할 수 없다.
 - 동작은 **DROID의 Franka에 같은 움직임을 시키는 명령**으로 기록한다([Franka의 반응](../README.md#franka의-반응)을 거꾸로 계산). 공개 모델도 명령을 출력하므로 두 모델의 가중치를 섞을 수 있고, 실행하는 코드도 같다.
 - 에피소드마다 `too fast`를 표시한다. Franka가 낼 수 있는 것보다 빨라 동작이 잘린 스텝 수다. 많으면 더 천천히 시연한다.
 - 손끝 거리(`fingertip_offset_mm`)와 yaw를 데이터와 모델에 함께 저장한다. 실기의 설정이 다르면 `real`이 실행을 거부한다.

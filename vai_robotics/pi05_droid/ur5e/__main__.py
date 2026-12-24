@@ -87,7 +87,7 @@ def _convert(args):
     offset = experiment.fingertip_offset_mm if args.fingertip_offset_mm is None else args.fingertip_offset_mm
     episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG, fingertip_offset_mm=offset,
                                       start_joints_deg=args.start_joints_deg or experiment.initial_joints_deg,
-                                      min_z_mm=experiment.min_z_mm,
+                                      min_z_closed_mm=experiment.min_z_closed_mm,
                                       front=args.front, wrist=args.wrist, skip=args.skip_episodes)
     print(f"Saved {episodes} episodes and {frames} DROID frames at {DROID_HZ} Hz to {args.output}")
 
@@ -134,7 +134,7 @@ def _run_real(args):
     from .recording import RealRecorder
 
     experiment = Experiment.load()
-    limits = Limits(experiment.min_z_mm / 1000, experiment.reach_mm / 1000)
+    limits = Limits(experiment.min_z_closed_mm / 1000, experiment.reach_mm / 1000)
     with ExitStack() as resources:
         model, load = _find_policy(args, resources, fingertip_offset_mm=experiment.fingertip_offset_mm)
         arm, gripper, cameras = resources.enter_context(connect(

@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.ur5e.payload import ToolPayload
-from vai_robotics.ur5e.rg2_visual import DEFAULT_VISUAL_MOUNT, OPEN_WIDTH_MM, RG2Preview, set_rg2_width
+from vai_robotics.ur5e.rg2_visual import DEFAULT_VISUAL_MOUNT, OPEN_WIDTH_MM, RG2Preview, fingertip_rise_mm, set_rg2_width
 from vai_robotics.ur5e.sim_teleop import SimBackend
 
 
@@ -126,6 +126,15 @@ class RG2VisualTest(unittest.TestCase):
             left = self.data.site("rg2_left_pad").xmat.reshape(3, 3)
             right = self.data.site("rg2_right_pad").xmat.reshape(3, 3)
             np.testing.assert_allclose(left[:, 1], -right[:, 1], atol=1e-10)
+
+
+class FingertipHeightTest(unittest.TestCase):
+    def test_fingertips_rise_as_the_gripper_opens(self):
+        rise = [fingertip_rise_mm(width) for width in range(0, 112)]
+        self.assertEqual(rise[0], 0.)
+        self.assertTrue(all(b >= a for a, b in zip(rise, rise[1:])))
+        # The table was touched at 32.7 mm with a width of 77.7 mm, and 51 mm is used for the closed gripper.
+        self.assertAlmostEqual(51 - fingertip_rise_mm(77.7), 32.7, delta=.5)
 
 
 class RG2MountTest(unittest.TestCase):

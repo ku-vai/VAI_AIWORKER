@@ -124,9 +124,11 @@ class DatasetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "(?s)Episode 0: .*J3 5.0.*--skip-episodes 0 1"):
             export_dataset(self.source, self.output, start_joints_deg=[0, 0, 5, 0, 0, 0], **options)
         self.assertFalse(self.output.exists())
-        export_dataset(self.source, self.output, start_joints_deg=[0, 0, 1, 0, 0, 0], min_z_mm=401, **options)
+        export_dataset(self.source, self.output, start_joints_deg=[0, 0, 1, 0, 0, 0], min_z_closed_mm=443, **options)
         settings = json.loads((self.output / SETTINGS_FILE).read_text())
-        self.assertEqual([(e["steps_below_min_z"], e["lowest_tcp_mm"]) for e in settings["episodes"]], [(3, 400.)] * 2)
+        # Both are at 400 mm, but the fingertips are 44 mm higher when open and 8 mm higher at 55 mm.
+        self.assertEqual([(e["steps_too_low"], e["lowest_as_closed_mm"]) for e in settings["episodes"]],
+                         [(0, 443.6), (3, 408.4)])
 
     def test_skipped_episodes_are_left_out(self):
         options = dict(yaw_deg=180., fingertip_offset_mm=0., front="tripod", wrist="hand")

@@ -17,7 +17,7 @@ from scipy.spatial.transform import Rotation
 
 from vai_robotics.ur5e.controllers import HZ, MAX_TICK_INTERVAL
 from vai_robotics.ur5e.initial_pose import InitialPoseReturn
-from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, rg2_angle
+from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, fingertip_rise_mm, rg2_angle
 
 from .. import DROID_HZ
 from ..policy import infer_actions, prepare_inputs
@@ -32,6 +32,7 @@ _CAMERA_REOPEN_S = 2.     # without images while the arm is idle, before the cam
 _INFERENCE_TIMEOUT_S = 3.
 _GRIPPER_START_S = 1.      # Taking control of the arm can hold up the gripper's readings for a moment.
 _FEED_HZ = 15
+_CLOSING_LEAD_MM = 10.    # The arm rises for a gripper this much further closed, since it follows with a delay.
 _IDLE = "idle"
 _RUN_PHASES = "observing", "predicting", "executing"
 
@@ -40,12 +41,16 @@ _RUN_PHASES = "observing", "predicting", "executing"
 class Limits:
     """Where the policy may move the tool. The arm's own safety limits still apply."""
 
-    min_z_m: float      # lowest TCP height in the UR base frame
+    min_z_closed_m: float    # lowest TCP height in the UR base frame with the gripper closed
     reach_m: float = np.inf  # largest distance from the reset pose along each base axis
 
-    def box(self, centre):
+    def lowest_z(self, width_mm):
+        """An open gripper may go lower, by as much as its fingertips are higher."""
+        return self.min_z_closed_m - fingertip_rise_mm(width_mm) / 1000
+
+    def box(self, centre, width_mm):
         low, high = centre - self.reach_m, centre + self.reach_m
-        low[2] = max(low[2], self.min_z_m)
+        low[2] = max(low[2], self.lowest_z(width_mm))
         return low, high
 
 
@@ -100,10 +105,16 @@ class RealSession:
         flange_xyz, flange = self._flange(joints)
         self._tool = flange.inv().apply(pose[0] - flange_xyz), flange.inv() * pose[1]
         self.reset_pose = self._tcp(self._home.target)
-        self._box = limits.box(self.reset_pose[0])
-        if self.reset_pose[0][2] < limits.min_z_m:
+        self._closed = None
+        self._width = gripper.width_mm or 0.  # the last known one
+        if self.reset_pose[0][2] < limits.min_z_closed_m:
             raise ValueError(f"The reset pose is at z = {1000 * self.reset_pose[0][2]:.0f} mm, "
-                             f"below the lowest allowed height of {1000 * limits.min_z_m:.0f} mm.")
+                             f"below the lowest allowed height of {1000 * limits.min_z_closed_m:.0f} mm.")
+
+    def _box(self):
+        """While the gripper closes, its fingertips move down and the lowest height rises with them."""
+        width = self._width - (_CLOSING_LEAD_MM if self._closed else 0.)
+        return self._limits.box(self.reset_pose[0], max(0., width))
 
     @property
     def tool_length_mm(self):
@@ -239,6 +250,7 @@ class RealSession:
         if self._read_window(now) or self._closing.is_set():
             return  # Taking control of the robot takes a second or two. Continue with a fresh tick.
         pose, joints, width = self._arm.pose(), self._arm.joints(), self._gripper.width_mm
+        self._width = self._width if width is None else width
         qpos = np.r_[joints, [rg2_angle(OPEN_WIDTH_MM if width is None else width)] * 6]
         self._status = dict(phase=self._phase if self._ready else "loading", qpos=qpos.tolist(),
                             xyz_mm=(1000 * pose[0]).tolist(), width_mm=width, reset_from=self._home.source,
@@ -285,12 +297,13 @@ class RealSession:
 
     def _start_run(self, task):
         xyz, rotation = self._arm.pose()
-        low, high = self._box
+        self._closed = None
+        low, high = self._box()
         if np.any(xyz < low - .005) or np.any(xyz > high + .005):
             raise ValueError("The tool is outside the workspace. Press RESET first.")
         self._arm.set_motion_enabled(True)
         self._run += 1
-        self._task, self._index, self._closed = task, 0, None
+        self._task, self._index = task, 0
         self._panel, self._target = None, (xyz, rotation)
         self._moved = None
         print(f"START: {task}")
@@ -304,7 +317,7 @@ class RealSession:
             raise RuntimeError(f"The control loop was held up for {1000 * (now - self._moved):.0f} ms.")
         self._moved = now
         xyz, rotation = self._target
-        self._target = np.clip(xyz, *self._box), rotation
+        self._target = np.clip(xyz, *self._box()), rotation
         self._arm.command(*self._target)
         if self._use_gripper and self._closed is not None:
             self._gripper.drive(self._closed)
@@ -351,7 +364,7 @@ class RealSession:
     def _start_reset(self):
         joints = self._arm.joints()
         # The path may leave a low pose upwards, but not dip below the allowed height.
-        floor = min(self._limits.min_z_m, self._tcp(joints)[0][2]) - .002
+        floor = min(self._limits.lowest_z(self._width), self._tcp(joints)[0][2]) - .002
         steps = 2 + int(np.abs(self._home.target - joints).max() / np.deg2rad(1))
         if min(self._tcp(q)[0][2] for q in np.linspace(joints, self._home.target, steps)) < floor:
             raise ValueError("The way to the reset pose is too low. Raise the arm with the pendant first.")

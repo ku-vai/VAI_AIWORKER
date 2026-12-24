@@ -229,6 +229,8 @@ class TeleopSession:
                 self.recording.save_pending()
             return False
         record = self.panel.take_record_request() if self.recording is not None and self.panel is not None else None
+        if self.recording is not None and self.panel is not None:
+            self._select_task(self.panel.take_task())
         try:
             if self._preview_paused:
                 if isinstance(self.device, QuestInput) and self.panel is not None:
@@ -401,6 +403,14 @@ class TeleopSession:
         status = self._record_tick(record, None, started)
         self._render(view, self.gripper.baseline_mm, started)
         self._report(None, self.gripper.baseline_mm, started, status, view)
+
+    def _select_task(self, task):
+        if not isinstance(task, str):
+            return
+        if self.record_state in ("idle", "error"):
+            self.recording.select_task(task)
+        else:
+            self.recording.task_error = "녹화를 마친 뒤 태스크를 바꾸세요."
 
     def _record_tick(self, request, observation, started, *, acknowledge=False):
         if self.recording is None:

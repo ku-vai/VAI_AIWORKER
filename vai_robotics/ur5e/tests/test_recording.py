@@ -98,6 +98,33 @@ class EpisodeRecorderTest(unittest.TestCase):
             self.assertAlmostEqual(float(row[camera].mean()), (80 * episode + 60) / 255, delta=0.03)
 
     @unittest.skipUnless(find_spec("lerobot"), "requires optional LeRobot recorder")
+    def test_two_cameras_at_full_rate_keep_every_frame_in_order(self):
+        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+        cameras = "observation.images.front", "observation.images.wrist"
+        shape = 480, 640, 3
+        noise = np.random.default_rng(0).integers(0, 40, shape, dtype=np.uint8)  # Images of real cameras are noisy.
+        recorder = self.recorder()
+        for operation in (recorder.discard, recorder.save):  # A discarded take must not affect the next one.
+            recorder.start({**FEATURES, **{camera: {**VIDEO, "shape": shape} for camera in cameras}})
+            self.wait_state(recorder, "recording")
+            started = time.monotonic()
+            for i in range(100):
+                time.sleep(max(0, started + i / 50 - time.monotonic()))
+                image = noise + np.uint8(2 * i)
+                self.assertTrue(recorder.append({"action": np.array([i, 0], np.float32), **dict.fromkeys(cameras, image)}),
+                                recorder.status)
+            self.assertTrue(operation())
+            self.wait_state(recorder, "idle")
+        self.assertEqual(recorder.status["episodes"], 1)
+        dataset = LeRobotDataset("local/ur5e", root=self.root, video_backend="pyav")
+        self.assertEqual(len(dataset), 100)
+        for i in (0, 49, 99):
+            for camera in cameras:
+                self.assertAlmostEqual(float(dataset[i][camera].mean()), (noise.mean() + 2 * i) / 255, delta=.004)
+        self.assertEqual([p.name for p in self.root.parent.iterdir() if ".take-" in p.name], [])
+
+    @unittest.skipUnless(find_spec("lerobot"), "requires optional LeRobot recorder")
     def test_discard_errors_and_orphan_shards_preserve_saved_dataset(self):
         recorder = self.recorder(fps=2, max_seconds=1)
         recorder.start(FEATURES)

@@ -1,12 +1,14 @@
 """Encode matched teleoperation observations and setpoints as LeRobot episodes."""
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
+import re
 
 import numpy as np
 
 from .controllers import HZ
-from .initial_pose import InitialPoseReturn
+from .initial_pose import InitialPoseReturn, check_start
 from .recording import EpisodeRecorder
 
 
@@ -102,23 +104,75 @@ class _EpisodeFrames:
         return frame
 
 
+def _task_folder(task):
+    return re.sub(r"[\W_]+", "-", task.lower()).strip("-")[:100]
+
+
+def _saved_tasks(base_dir):
+    """Return {folder name: (task, {dataset name: number of episodes})} of the datasets with a folder per task."""
+    found = {}
+    for info in sorted(base_dir.glob("*/*/meta/info.json")):
+        import pyarrow.parquet as pq
+
+        dataset = info.parents[1]
+        tasks = [row["task"] for row in pq.read_table(info.with_name("tasks.parquet")).to_pylist()]
+        if len(tasks) == 1:
+            counts = found.setdefault(dataset.parent.name, (tasks[0], {}))[1]
+            counts[dataset.name] = json.loads(info.read_text(encoding="utf-8"))["total_episodes"]
+    return found
+
+
 class DemonstrationRecording:
     """Route panel requests to the dataset for the confirmed run and controller."""
 
     def __init__(self, base_dir, *, simulation, task="UR5e teleoperation", cameras=None, max_seconds=120,
-                 initial_joints_deg=None, initial_pose_file=None):
-        if not task.strip():
+                 initial_joints_deg=None, initial_pose_file=None, required_start_deg=None, folder_per_task=False):
+        """With `folder_per_task`, each task gets its own dataset and may be chosen later with select_task."""
+        if not task.strip() and not folder_per_task:
             raise ValueError("Recording requires a nonempty task")
         self.base_dir = Path(base_dir).expanduser().absolute() / ("sim" if simulation else "real")
-        self.task = task
+        # Read the disk only here, since select_task and update run in the control loop.
+        self._tasks = _saved_tasks(self.base_dir) if folder_per_task else None
+        self.task = ""
+        self.task_error = ""
+        if folder_per_task and task.strip():
+            self.select_task(task)
+            if self.task_error:
+                raise ValueError(self.task_error)
+        elif not folder_per_task:
+            self.task = task
         self.cameras = cameras
         self.max_seconds = max_seconds
+        self._required_start_deg = required_start_deg
         self._writers = {}
         self._current = None
         self._frames = None
         self._start_errors = {}
         self._return_ticket = None
         self.home = InitialPoseReturn(fixed_deg=initial_joints_deg, settings_path=initial_pose_file)
+
+    def select_task(self, task):
+        """Record the next episodes with this instruction. The caller makes sure that no episode is open."""
+        task = " ".join(task.split())
+        folder = _task_folder(task)
+        known, _ = self._tasks.get(folder, (task, None))
+        if not folder:
+            self.task_error = "지시문을 입력하세요."
+        elif known != task:
+            self.task_error = f"거의 같은 태스크가 이미 있습니다. 목록에서 고르세요: {known}"
+        else:
+            self._tasks.setdefault(folder, (task, {}))
+            self.task, self.task_error = task, ""
+
+    def _dataset(self, arm):
+        name = f"{arm.command_mode}-{arm.control_law}"
+        return self.base_dir / name if self._tasks is None else self.base_dir / _task_folder(self.task) / name
+
+    def _task_choices(self, dataset, status):
+        """List the tasks with their numbers of episodes, keeping the count of the current one up to date."""
+        if self.task and status.get("episodes_known"):
+            self._tasks[_task_folder(self.task)][1][dataset.name] = status["episodes"]
+        return [dict(task=task, episodes=counts.get(dataset.name, 0)) for task, counts in self._tasks.values()]
 
     def _images(self):
         return self.cameras.snapshot() if self.cameras is not None else {}
@@ -137,6 +191,10 @@ class DemonstrationRecording:
 
     def _start(self, destination, arm, gripper):
         self._start_errors.pop(destination, None)
+        if not self.task:
+            raise ValueError("태스크를 먼저 고르세요.")
+        if self._required_start_deg is not None:
+            check_start(arm.backend.joints(), self._required_start_deg)
         frames = _EpisodeFrames(arm, gripper.has_recorded_width, self._images())
         writer = self._writers.get(destination)
         if writer is None:
@@ -176,7 +234,17 @@ class DemonstrationRecording:
             status["message"] = f"Previous dataset {previous['root']}: {previous['message']}"
         elif dry_run and status["state"] == "idle":
             status["message"] = "Switch to SIM RUN or REAL RUN to record a demonstration."
-        status["can_start"] = status.get("can_start", True) and ready and not dry_run
+        status["can_start"] = status.get("can_start", True) and ready and not dry_run and bool(self.task)
+        if self._tasks is not None:
+            if ready:
+                status["tasks"] = self._task_choices(destination, status)
+                if self.task and not status["episodes_known"]:
+                    status.update(episodes=self._tasks[_task_folder(self.task)][1].get(destination.name, 0),
+                                  episodes_known=True)
+            else:
+                status["tasks"] = [dict(task=task, episodes=counts.get(destination.name, 0))
+                                   for task, counts in self._tasks.values()]
+            status["task_error"] = self.task_error
         return status
 
     def fail(self, message):
@@ -192,7 +260,7 @@ class DemonstrationRecording:
             self._current.save()
 
     def update(self, request, arm, gripper, observation, tick):
-        destination = self.base_dir / f"{arm.command_mode}-{arm.control_law}"
+        destination = self._dataset(arm)
         changed = self._current is not None and (arm.dry_run or destination != self._current.root)
         if changed:
             self.cancel_auto_return()

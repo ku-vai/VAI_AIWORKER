@@ -167,9 +167,11 @@ class LocalRecordingCameras(RecordingCameras):
 
     RETRY_S = 2.
 
-    def __init__(self, cameras):
+    def __init__(self, cameras, *, images=None):
+        """Also copy each frame to the SharedImage of its name in `images`, for display."""
         super().__init__(dict.fromkeys(("front", "wrist")))
         self._cameras = cameras
+        self._images = images or {}
 
     def _run(self):
         while not self._stop.is_set():
@@ -187,6 +189,8 @@ class LocalRecordingCameras(RecordingCameras):
             with self._lock:
                 self._frames = {name: (received, image) for name, image in images.items()}
                 self._failure = None
+            for name, shown in self._images.items():
+                shown.write(images[name])
 
     def _reopen(self):
         try:

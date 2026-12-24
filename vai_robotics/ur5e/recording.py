@@ -13,6 +13,10 @@ from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 
 
+# LeRobot drops frames when an encoder falls behind by more than this. _verify_camera_frames then rejects the take.
+_ENCODER_BACKLOG_S = 10
+
+
 @contextmanager
 def _dataset_lock(root):
     root.parent.mkdir(parents=True, exist_ok=True)
@@ -75,15 +79,24 @@ def _validate_existing(root, features, fps, robot_type):
         raise ValueError(f"Dataset is incomplete: {root}")
 
 
-def _open_staged_dataset(root, staged, features, fps, robot_type):
+def load_lerobot():
+    """Import LeRobot. Call it before moving a robot: the import holds up other threads for over 100 ms at a time."""
+    # Arrow's jemalloc thread can crash the process if many libraries were loaded before.
+    os.environ.setdefault("JE_ARROW_MALLOC_CONF", "background_thread:false")
     try:
         from lerobot.configs.video import RGBEncoderConfig
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
     except ImportError as error:
         raise RuntimeError(f"Recording requires LeRobot 0.6.1 and its dependencies: {error}") from error
+    return LeRobotDataset, RGBEncoderConfig
 
+
+def _open_staged_dataset(root, staged, features, fps, robot_type):
+    LeRobotDataset, RGBEncoderConfig = load_lerobot()
     repo_id = "local/ur5e"
-    options = dict(root=staged, video_backend="pyav", rgb_encoder=RGBEncoderConfig(vcodec="h264"))
+    # Encode during the recording. Writing a PNG per frame first is too slow for two cameras at 50 Hz.
+    options = dict(root=staged, video_backend="pyav", rgb_encoder=RGBEncoderConfig(vcodec="h264"),
+                   streaming_encoding=True, encoder_queue_maxsize=_ENCODER_BACKLOG_S * fps)
     if not root.exists() or not any(root.iterdir()):
         has_video = any(feature["dtype"] == "video" for feature in features.values())
         return LeRobotDataset.create(repo_id, fps, features, robot_type=robot_type, use_videos=has_video, **options)
@@ -94,7 +107,7 @@ def _open_staged_dataset(root, staged, features, fps, robot_type):
 
 
 def _verify_camera_frames(dataset, expected_frames):
-    # LeRobot's PNG writer logs individual write failures. Verify each newly
+    # LeRobot only logs frames that its encoder drops. Verify each newly
     # encoded MP4 before publishing it alongside the action rows.
     if dataset.meta.video_keys:
         import av

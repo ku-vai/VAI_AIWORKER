@@ -15,7 +15,7 @@ from .teleop_session import TeleopSession, clutch_text, operator_state
 
 def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper=None,
                gripper_force_n=DEFAULT_GRIP_FORCE_N, command_mode="eef-delta", control_law="position",
-               recording=None, dashboard=None):
+               recording=None, dashboard=None, scene_image=None):
     run_mode = "DRY RUN" if dry_run else ("SIM RUN" if sim else "REAL RUN")
     with teleop_event_log() as record:
         started = (f"Session started · {run_mode} · backend={'sim' if sim else 'real'} · "
@@ -28,7 +28,7 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
             session = TeleopSession(device, backend, simulation=sim, dry_run=dry_run, panel=panel, gripper=gripper,
                                     gripper_force_n=gripper_force_n, command_mode=command_mode, control_law=control_law,
                                     monotonic=time.monotonic, recording=recording, event_sink=record, dashboard=dashboard)
-            reason = _run_control_loop(session, backend, sim, panel, gripper)
+            reason = _run_control_loop(session, backend, sim, panel, gripper, scene_image)
         except BaseException as error:
             reason = type(error).__name__
             if str(error):
@@ -40,14 +40,16 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
             print(ended, flush=True)
 
 
-def _run_control_loop(session, backend, sim, panel, gripper):
+def _run_control_loop(session, backend, sim, panel, gripper, scene_image=None):
     print("Release the device clutch, then hold it to move. Ctrl+C exits.", flush=True)
     with ExitStack() as cleanup:
         view = backend if sim else None
         if not sim and panel is not None:
             from .real_viewer import RealViewer
 
-            view = cleanup.enter_context(RealViewer(report_display_joints=session.dashboard is not None))
+            shown_in_panel = {} if scene_image is None else {"image": scene_image}
+            view = cleanup.enter_context(
+                RealViewer(report_display_joints=session.dashboard is not None, **shown_in_panel))
             # Release the RTDE writer before waiting for the GUI to close.
             cleanup.callback(backend.set_motion_enabled, False)
         else:
@@ -154,8 +156,8 @@ def _match_policy(parser, args):
         parser.error("--for-pi05 requires --backend real, --gripper-ip and the desktop panel")
     if args.record_camera or args.initial_joints_deg:
         parser.error("--for-pi05 chooses the cameras and the start pose. Change them in experiment.toml")
-    if not args.record_task:
-        parser.error("--for-pi05 requires --record-task. The policy learns to follow this instruction")
+    if not args.record_task and args.input != "quest":
+        parser.error("--for-pi05 requires --record-task. Only the window for the Quest can choose the task")
     from vai_robotics.pi05_droid.ur5e.experiment import Experiment
     from .rg2_visual import OPEN_WIDTH_MM
 
@@ -166,7 +168,20 @@ def _match_policy(parser, args):
     args.open_width_mm = OPEN_WIDTH_MM  # The policy opens the gripper completely.
 
 
-def _recording_cameras(args, stack):
+def _dashboard_images(args, stack):
+    """Return the images of the recording dashboard, or None for the settings panel with a separate 3D window.
+
+    The SpaceMouse needs that window, because its joint rings are dragged there.
+    """
+    if not args.for_pi05 or args.input != "quest":
+        return None
+    from .realsense import IMAGE_SHAPE
+    from .shared_image import shared_images
+
+    return stack.enter_context(shared_images({"front": IMAGE_SHAPE, "wrist": IMAGE_SHAPE, "scene": (720, 960, 3)}))
+
+
+def _recording_cameras(args, stack, images=None):
     from .recording_camera import LocalRecordingCameras, RecordingCameras
 
     if not args.for_pi05:
@@ -174,10 +189,11 @@ def _recording_cameras(args, stack):
     from .realsense import RealSenseCameras
 
     return stack.enter_context(LocalRecordingCameras(
-        stack.enter_context(RealSenseCameras(wrist_exposure_ms=args.wrist_exposure_ms))))
+        stack.enter_context(RealSenseCameras(wrist_exposure_ms=args.wrist_exposure_ms)),
+        images=images and {name: images[name] for name in ("front", "wrist")}))
 
 
-def _make_panel(args, dry_run, profile=None):
+def _make_panel(args, dry_run, profile=None, images=None):
     from .inputs.quest import DEFAULT_REVERSE_XY
     from .teleop_panel import TeleopPanel
 
@@ -188,6 +204,7 @@ def _make_panel(args, dry_run, profile=None):
         quest_profile=profile,
         robot_ip=args.robot_ip, command_mode=args.command_mode, control_law=args.control_law,
         joint_rings=args.input == "spacemouse", open_width_mm=args.open_width_mm,
+        images=images,
     )
 
 
@@ -229,6 +246,15 @@ def main(argv=None):
         profile = read_profile(path, real=not simulation)
         print(f"Quest 작업자 보정 · {profile['path'] or '미적용'} · ID {profile['profile_id'] or 'identity'}", flush=True)
 
+    if args.show_panel and not simulation:
+        from .recording import load_lerobot
+
+        try:
+            load_lerobot()
+        except RuntimeError:
+            if args.for_pi05:
+                raise
+
     with ExitStack() as stack:
         dashboard = None
         if args.web_dashboard:
@@ -238,18 +264,21 @@ def main(argv=None):
             dashboard = Dashboard(simulation=simulation, device_name=device_name)
             url = stack.enter_context(serve_dashboard(dashboard))
             print(DASHBOARD_URL_PREFIX + url, flush=True)
-        panel = _make_panel(args, dry_run, profile) if args.show_panel else None
+        images = _dashboard_images(args, stack)
+        panel = _make_panel(args, dry_run, profile, images) if args.show_panel else None
         recording = None
         if panel is not None:
             from .demonstrations import DemonstrationRecording
             from .initial_pose import InitialPoseReturn
 
             stack.callback(panel.close)
-            cameras = _recording_cameras(args, stack)
+            cameras = _recording_cameras(args, stack, images)
             recording = DemonstrationRecording(args.record_dir or "datasets/ur5e", simulation=simulation,
-                                               task=args.record_task or "UR5e teleoperation", cameras=cameras,
+                                               task=args.record_task or ("" if args.for_pi05 else "UR5e teleoperation"),
+                                               folder_per_task=args.for_pi05, cameras=cameras,
                                                max_seconds=args.record_max_seconds or 120,
                                                initial_joints_deg=args.initial_joints_deg,
+                                               required_start_deg=args.initial_joints_deg if args.for_pi05 else None,
                                                initial_pose_file=InitialPoseReturn.settings_path(
                                                    None if simulation else args.robot_ip))
             stack.callback(recording.close)
@@ -266,7 +295,8 @@ def main(argv=None):
         try:
             run_teleop(device, backend, sim=simulation, dry_run=dry_run, panel=panel, gripper=gripper,
                        gripper_force_n=args.gripper_force_n, command_mode=args.command_mode,
-                       control_law=args.control_law, recording=recording, dashboard=dashboard)
+                       control_law=args.control_law, recording=recording, dashboard=dashboard,
+                       scene_image=images and images["scene"])
         except KeyboardInterrupt:
             pass
 

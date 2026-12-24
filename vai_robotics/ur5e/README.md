@@ -202,7 +202,7 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse \
 
 `--record-dir` 기본값은 `datasets/ur5e`, `--record-task` 기본값은 `UR5e teleoperation`이다. 실제 Dataset 디렉터리는 `<record-dir>/<sim|real>/<command-mode>-<control-law>`다. 노트북에서는 `RECORD_DIR`, `RECORD_TASK`, `RECORD_CAMERAS`를 설정한다. 기본값은 로봇 상태와 명령만 기록한다.
 
-[pi05_droid를 파인튜닝할 시연](../pi05_droid/finetune/README.md)은 `--for-pi05`를 붙여 녹화한다. 정책이 쓰는 USB RealSense 두 대, 시작 자세와 그리퍼 설정을 `experiment.toml`에서 읽는다.
+[pi05_droid를 파인튜닝할 시연](../pi05_droid/finetune/README.md)은 `--for-pi05`를 붙여 녹화한다. 정책이 쓰는 USB RealSense 두 대, 시작 자세와 그리퍼 설정을 `experiment.toml`에서 읽는다. Quest로 조작하면 영상과 녹화 버튼을 한 창에 모은 녹화 화면이 열린다.
 
 그 밖의 영상이 필요하면 실행 중인 AI Worker ZMQ Camera Publisher의 주소를 `--record-camera "wrist=tcp://${CAMERA_HOST}:5571"` 형식으로 추가한다. `CAMERA_HOST`와 포트는 해당 Publisher 설정에 맞춘다. 여러 카메라는 옵션을 반복하고 서로 다른 이름을 사용한다. 매 제어 주기마다 가장 최근에 수신한 RGB Frame을 사용하며, Stereo 스트림은 왼쪽 영상을 저장한다. 기록 중 카메라 수신이 250 ms를 넘겨 끊기거나 해상도가 바뀌면 해당 Episode의 기록이 중단된다. 카메라의 이름·해상도나 RG2 사용 여부를 바꾸면 다른 `--record-dir`을 지정한다.
 

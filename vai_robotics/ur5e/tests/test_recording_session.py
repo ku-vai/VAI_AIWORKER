@@ -28,8 +28,8 @@ class RecordingSessionTest(unittest.TestCase):
         self.held = replace(self.released, enabled=True, buttons_released=False)
         self.elapsed = 0.0
 
-    def open_session(self, backend, *, simulation, dry_run=False, gripper=None, **settings):
-        recording = DemonstrationRecording(self.root, simulation=simulation, task="Lift block",
+    def open_session(self, backend, *, simulation, dry_run=False, gripper=None, choose="Lift block", **settings):
+        recording = DemonstrationRecording(self.root, simulation=simulation, task=choose,
                                           initial_pose_file=self.root / "pose.json", **settings)
         self.addCleanup(recording.close)
         self.session = TeleopSession(
@@ -38,9 +38,10 @@ class RecordingSessionTest(unittest.TestCase):
             control_law="position", monotonic=lambda: self.elapsed, recording=recording,
         )
 
-    def tick(self, sample=None, *, record=None, mode=None, law=None, dry_run=None):
+    def tick(self, sample=None, *, record=None, mode=None, law=None, dry_run=None, task=None):
         self.panel.poll.return_value = dry_run
         self.panel.take_record_request.return_value = record
+        self.panel.take_task.return_value = task
         self.panel.take_command_mode.return_value = mode
         self.panel.take_control_law.return_value = law
         self.device.read.return_value = self.released if sample is None else sample
@@ -63,6 +64,70 @@ class RecordingSessionTest(unittest.TestCase):
 
         self.enterContext(patch("datasets.config.HF_DATASETS_CACHE", self.root / "cache"))
         return LeRobotDataset("local/ur5e", root=Path(root), video_backend="pyav")
+
+    @unittest.skipUnless(find_spec("lerobot"), "requires optional LeRobot recorder")
+    def test_each_task_has_its_own_dataset_that_later_sessions_continue(self):
+        toy, pepper = "Put the toy in the pot.", "Put the pepper in the pot."
+
+        def record():
+            self.tick(record="start")
+            self.wait_for("recording")
+            for _ in range(5):
+                self.tick()
+            self.tick(record="save")
+            self.wait_for("idle")
+            for _ in range(500):  # The arm returns to its start pose first.
+                status = self.tick()
+                if status["can_start"]:
+                    return status
+            self.fail(status)
+
+        def counts(status):
+            return {entry["task"]: entry["episodes"] for entry in status["tasks"]}
+
+        with SimBackend(headless=True) as backend:
+            self.open_session(backend, simulation=True, folder_per_task=True, choose="")
+            status = self.tick(record="start")
+            self.assertEqual((status["state"], status["can_start"], status["tasks"]), ("error", False, []))
+            self.assertIn("먼저", status["message"])
+            self.assertEqual(counts(self.tick(task=f" {toy} ")), {toy: 0})
+            self.assertEqual(counts(record()), {toy: 1})
+            self.tick(record="start")
+            self.wait_for("recording")
+            status = self.tick(task=pepper)
+            self.assertEqual(status["task"], toy)
+            self.assertTrue(status["task_error"])
+            self.tick(record="discard")
+            self.wait_for("idle")
+            self.tick(task=pepper)
+            record()
+            self.assertEqual(counts(record()), {toy: 1, pepper: 2})
+            status = self.tick(task="put the TOY in the pot")
+            self.assertIn(toy, status["task_error"])
+            self.assertEqual(status["task"], pepper)
+            self.session.recording.close()
+
+            self.open_session(backend, simulation=True, folder_per_task=True, choose=toy)
+            self.assertEqual(counts(self.tick()), {toy: 1, pepper: 2})
+            status = record()
+        self.assertEqual(counts(status), {toy: 2, pepper: 2})
+        dataset = self.load_dataset(status["root"])
+        self.assertEqual((dataset.meta.total_episodes, list(dataset.meta.tasks.index)), (2, [toy]))
+
+    def test_policy_demonstration_starts_only_at_the_start_pose(self):
+        backend = Mock()
+        backend.pose.return_value = np.array([0.4, 0.0, 0.3]), Rotation.identity()
+        gripper = Mock(open_width_mm=75.0, width_mm=60.0, status="Connected")
+        start = [0., -90., 90., -90., -90., 0.]
+        with patch("vai_robotics.ur5e.recording.EpisodeRecorder.start", return_value=True) as begin:
+            for offset, begins in ((3., False), (1., True)):
+                backend.joints.return_value = np.deg2rad(start) + np.deg2rad([0, 0, 0, offset, 0, 0])
+                self.open_session(backend, simulation=False, gripper=gripper, initial_joints_deg=start,
+                                  required_start_deg=start)
+                status = self.tick(record="start")
+                self.assertEqual(begin.called, begins)
+                self.assertEqual("J4 3.0°" in status["message"], not begins)
+                self.assertTrue(status["can_home"])
 
     def test_hardware_dry_run_rejects_record_and_keeps_writes_disabled(self):
         backend = Mock()

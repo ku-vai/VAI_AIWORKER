@@ -28,23 +28,38 @@ pip install pyrealsense2==2.56.5.9235
 ```bash
 python -m vai_robotics.ur5e.teleop --backend real --input quest --quest-host <PC 주소> \
   --robot-ip <UR 주소> --gripper-ip <Compute Box 주소> \
-  --for-pi05 --record-task "Put the green pepper in the steel pot"
+  --for-pi05
 ```
 
 `--for-pi05`는 시연할 때의 조건을 정책을 실행할 때와 같게 맞춘다. USB RealSense 두 대, 손목 노출, 시작 자세, 파지력을 [experiment.toml](../experiment.toml)에서 읽고 그리퍼는 110 mm까지 연다. 녹화 방법은 [시연 데이터셋 기록](../../ur5e/README.md#시연-데이터셋-기록)과 같다.
 
-- `--record-task`는 모델이 배우는 지시문이다. 실행할 때도 같은 영어 문장을 쓴다. 과제가 여러 개면 문장을 바꿔 다시 켠다. 같은 데이터셋에 이어서 저장된다.
-- **시작 자세(A 버튼)로 돌아간 뒤 녹화를 시작한다.** 정책도 그 자세에서 출발한다.
+Quest로 녹화하면 카메라 영상, 로봇의 3D 모습과 녹화 버튼이 한 창에 나온다. 3D 화면은 끌어서 돌리고, 영상은 두 번 클릭하면 크게 본다. 로봇을 움직이지 않는 **DRY RUN**으로 시작하며, 녹화하려면 오른쪽 위에서 **REAL RUN**으로 바꾼다.
+
+| 동작 | 버튼 | Quest |
+| --- | --- | --- |
+| 녹화 시작, 저장 | 녹화 시작, 저장 | 왼손 X |
+| 버리기 | 버리기 | 왼손 Y |
+| 시작 자세로 이동 | 시작 자세로 이동 | 오른손 A |
+
+저장하면 로봇이 시작 자세로 자동으로 돌아간다. 영상이 0.5초 넘게 오지 않으면 화면에 "영상이 끊겼습니다"가 표시된다.
+
+- **태스크 바꾸기**에서 녹화할 태스크를 고르거나 새로 입력한다. 모델이 배우는 지시문이므로 실행할 때도 같은 영어 문장을 쓴다. `--record-task`로 처음 태스크를 정해 둘 수 있다. SpaceMouse로 조작할 때는 창에서 고를 수 없으므로 꼭 필요하다.
+- 태스크마다 `datasets/ur5e/real/<태스크>/eef-delta-position`에 따로 저장한다. 프로그램을 다시 켜도 같은 태스크에 이어서 추가된다. 지시문은 시연마다 함께 저장한다.
+- **시작 자세(A 버튼)로 돌아간 뒤 녹화를 시작한다.** 가상 Panda의 위치를 이 자세를 기준으로 정하므로, 관절 하나라도 2° 넘게 벗어나 있으면 녹화를 시작하지 않는다.
 - 실패한 시연은 Y 버튼으로 버린다. 이미 저장했다면 다음 단계에서 번호로 뺀다.
 - RETAIN 논문은 과제마다 50~100개를 썼다. 물체의 위치를 바꿔 가며 녹화한다.
 
 ## 2. 변환
 
 ```bash
-pi05-ur5e convert --source datasets/ur5e/real/eef-delta-position --output datasets/pi05_droid/pepper --skip-episodes 3 7
+pi05-ur5e convert --source datasets/ur5e/real/put-the-green-pepper-in-the-steel-pot/eef-delta-position \
+  --output datasets/pi05_droid/pepper --skip-episodes 3 7
 ```
 
+- 태스크마다 따로 변환한다. 학습할 때 `--data`에 여러 개를 줄 수 있고, `--holdout-episodes`는 태스크마다 마지막 시연을 떼어 놓는다.
 - 앞뒤의 멈춘 구간을 잘라낸다. 중간에 멈춘 구간은 남긴다.
+- 시작 자세에서 2° 넘게 벗어나 시작한 시연은 거부한다. 다른 자세에서 모은 데이터는 `--start-joints-deg`로 그 자세를 지정한다.
+- `below min_z`는 TCP가 [experiment.toml](../experiment.toml)의 `min_z_mm`보다 낮았던 스텝 수다. 실기에서는 이 높이에서 목표가 잘리므로 정책이 그 동작을 따라 할 수 없다.
 - 동작은 **DROID의 Franka에 같은 움직임을 시키는 명령**으로 기록한다([Franka의 반응](../README.md#franka의-반응)을 거꾸로 계산). 공개 모델도 명령을 출력하므로 두 모델의 가중치를 섞을 수 있고, 실행하는 코드도 같다.
 - 에피소드마다 `too fast`를 표시한다. Franka가 낼 수 있는 것보다 빨라 동작이 잘린 스텝 수다. 많으면 더 천천히 시연한다.
 - 손끝 거리(`fingertip_offset_mm`)와 yaw를 데이터와 모델에 함께 저장한다. 실기의 설정이 다르면 `real`이 실행을 거부한다.

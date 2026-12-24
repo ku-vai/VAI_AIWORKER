@@ -66,7 +66,8 @@ class PolicyRecordingTests(unittest.TestCase):
 
         with patch.dict("os.environ", DISPLAY=":0"):
             args = _parse_args([*self.REAL, "--gripper-ip", "rg2", "--record-task", "Lift the block"])
-            for extra in ([], ["--gripper-ip", "rg2"],
+            spacemouse = ["--input", "spacemouse", "--gripper-ip", "rg2"]  # Its window cannot choose a task.
+            for extra in ([], spacemouse,
                           ["--gripper-ip", "rg2", "--record-task", "x", "--record-camera", "wrist=tcp://cam:1"]):
                 with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
                     _parse_args([*self.REAL, *extra])

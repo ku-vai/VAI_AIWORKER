@@ -83,7 +83,8 @@ class TeleopPanel:
 
     def __init__(self, *, simulation, device_name, dry_run, robot_ip=None, open_width_mm=None,
                  command_mode="eef-delta", control_law="position", joint_rings=False, quest_reverse_xy=None,
-                 quest_profile=None):
+                 quest_profile=None, images=None):
+        """Open the settings panel, or the recording dashboard if there are images by name to show."""
         from .rg2 import DEFAULT_OPEN_WIDTH_MM, normalize_open_width_mm
 
         if open_width_mm is None:
@@ -101,6 +102,8 @@ class TeleopPanel:
             joint_rings=joint_rings,
             quest_reverse_xy=quest_reverse_xy,
             quest_profile=quest_profile,
+            **({} if images is None else
+               {"images": {name: (str(image.path), image.shape) for name, image in images.items()}}),
         )
         self._messages = _incoming(self._process.stdout)
         self._open = True
@@ -110,6 +113,7 @@ class TeleopPanel:
         self._control_law = control_law
         self._requests = {}
         self._record_request = None
+        self._task = None
         self._target_event = None
         self._tcp_hold_event = None
         self.scale = 1.0
@@ -161,6 +165,8 @@ class TeleopPanel:
             if event.get("record") in ("start", "save", "discard", "home", "cancel_home", "capture_home", "session_home"):
                 # The panel permits one recording request until an explicit result arrives.
                 self._record_request = event["record"]
+            if isinstance(event.get("task"), str):
+                self._task = event["task"]
             scale = event.get("scale")
             if _finite_number(scale) and scale >= 0.1:
                 from .teleop_types import MAX_INPUT_SCALE
@@ -241,6 +247,10 @@ class TeleopPanel:
     def take_record_request(self):
         request, self._record_request = self._record_request, None
         return request
+
+    def take_task(self):
+        task, self._task = self._task, None
+        return task
 
     def take_target(self):
         event, self._target_event = self._target_event, None
@@ -421,9 +431,12 @@ class _WindowConnection:
 def _run_window(settings):
     from PyQt5.QtCore import QTimer
 
-    from vai_robotics.ur5e.panel.window import PanelWindow
+    if "images" in settings:
+        from vai_robotics.ur5e.panel.dashboard import RecordingDashboard as Window
+    else:
+        from vai_robotics.ur5e.panel.window import PanelWindow as Window
 
-    window = PanelWindow(**settings)
+    window = Window(**settings)
     connection = _WindowConnection(window)
     timer = QTimer()
     timer.timeout.connect(connection.exchange)

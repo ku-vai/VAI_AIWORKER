@@ -67,8 +67,10 @@ class _Snapshot:
 
 
 class RealViewer:
-    def __init__(self, *, report_display_joints=False):
+    def __init__(self, *, report_display_joints=False, image=None):
+        """Open a window, or draw into a SharedImage that another window shows."""
         self._report_display_joints = report_display_joints
+        self._image = image
         self._process = None
         self._results = None
         self._latest_result = None
@@ -89,6 +91,8 @@ class RealViewer:
                 args = [sys.executable, "-m", "vai_robotics.ur5e.real_viewer", str(sender.fileno())]
                 if self._report_display_joints:
                     args.append("--report-display-joints")
+                if self._image is not None:
+                    args += ["--image", json.dumps([str(self._image.path), self._image.shape])]
                 self._process = subprocess.Popen(
                     args,
                     stdin=subprocess.PIPE, bufsize=0, start_new_session=True, pass_fds=(sender.fileno(),),
@@ -331,20 +335,28 @@ def _publish_result(results, grip, timestamp, result, ring_epoch=0, drag=None):
             raise
 
 
-def _run_viewer(result_fd=None, *, report_display_joints=False):
-    import glfw
-    from .sim_teleop import SimBackend
+def _run_viewer(result_fd=None, *, report_display_joints=False, image=None):
+    if image is None:
+        import glfw
+        from .sim_teleop import SimBackend
 
-    with SimBackend(hz=_HZ) as viewer:
+        view, poll_events = SimBackend(hz=_HZ), glfw.poll_events
+    else:
+        from .scene_view import SceneView
+        from .shared_image import SharedImage
+
+        view, poll_events = SceneView(SharedImage(*image), hz=_HZ), lambda: None
+    with view as viewer:
         if result_fd is None:
-            _display(viewer, sys.stdin.fileno(), glfw.poll_events)
+            _display(viewer, sys.stdin.fileno(), poll_events)
             return
         with socket.socket(fileno=result_fd) as results:
             results.setblocking(False)
-            _display(viewer, sys.stdin.fileno(), glfw.poll_events, partial(_publish_result, results),
+            _display(viewer, sys.stdin.fileno(), poll_events, partial(_publish_result, results),
                      report_display_joints=report_display_joints)
 
 
 if __name__ == "__main__":
     _run_viewer(int(sys.argv[1]) if len(sys.argv) > 1 else None,
-                report_display_joints="--report-display-joints" in sys.argv[2:])
+                report_display_joints="--report-display-joints" in sys.argv[2:],
+                image=json.loads(sys.argv[sys.argv.index("--image") + 1]) if "--image" in sys.argv else None)

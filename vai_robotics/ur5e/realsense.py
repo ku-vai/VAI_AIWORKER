@@ -6,6 +6,9 @@ import time
 import numpy as np
 
 
+IMAGE_SHAPE = 480, 640, 3
+
+
 def _select(devices, role, model, serial):
     if serial is not None:
         if serial in devices:
@@ -106,7 +109,7 @@ class RealSenseCameras:
         for role, pipe in self._pipes.items():
             color = self._read(role, pipe, 1000)
             rgb = np.asarray(color.get_data())
-            if rgb.shape != (480, 640, 3) or rgb.dtype != np.uint8:
+            if rgb.shape != IMAGE_SHAPE or rgb.dtype != np.uint8:
                 raise RuntimeError(f"Invalid {role} frame. Expected 640x480 RGB8.")
             images[role] = rgb.copy()
         if time.monotonic() - start > .25:

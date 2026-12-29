@@ -3,13 +3,16 @@ import pickle
 import time
 import unittest
 from contextlib import nullcontext
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
+from vai_robotics.ur5e.realsense import CameraError
 from vai_robotics.ur5e.recording_camera import LocalRecordingCameras, RecordingCameras, parse_camera_endpoints
 from vai_robotics.ur5e.teleop import _parse_args
+from vai_robotics.ur5e.window_requests import WindowRequests
 
 
 def color_packet(*, stereo):
@@ -24,16 +27,21 @@ def color_packet(*, stereo):
 
 class FakeUsbCameras:
     def __init__(self):
-        self.failing, self.reopened = False, 0
+        self.error, self.resets, self.closed = CameraError("no D435i", "front", missing=True), [], False
 
     def snapshot(self):
         time.sleep(.005)
-        if self.failing:
-            raise RuntimeError("disconnected")
+        if self.error:
+            raise self.error
         return {name: np.full((4, 6, 3), value, np.uint8) for name, value in (("front", 1), ("wrist", 2))}
 
-    def reopen(self):
-        self.failing, self.reopened = False, self.reopened + 1
+    def reopen(self, *, reset=False):
+        self.resets.append(reset)
+        if self.error and self.error.missing:
+            raise self.error
+
+    def close(self):
+        self.closed = True
 
 
 class PolicyRecordingTests(unittest.TestCase):
@@ -51,14 +59,42 @@ class PolicyRecordingTests(unittest.TestCase):
         except RuntimeError:
             return None
 
+    def test_window_opens_without_cameras_and_gets_them_later(self):
+        usb, requests = FakeUsbCameras(), WindowRequests.for_cameras(self.enterContext(TemporaryDirectory()))
+        with patch.object(LocalRecordingCameras, "RETRY_S", .01), LocalRecordingCameras(usb, requests=requests) as cameras:
+            self.wait_for(lambda: len(usb.resets) > 2)
+            with self.assertRaisesRegex(RuntimeError, "앞 카메라가 USB에 잡히지 않습니다"):
+                cameras.snapshot()
+            self.assertFalse(requests.state()["connected"])
+            self.assertFalse(any(usb.resets))
+            usb.error = None
+            self.wait_for(lambda: self.ready(cameras))
+            self.wait_for(lambda: requests.state()["connected"])
+        self.assertTrue(usb.closed)
+
+    def test_button_restarts_the_cameras_at_once_but_never_working_ones(self):
+        usb, requests = FakeUsbCameras(), WindowRequests.for_cameras(self.enterContext(TemporaryDirectory()))
+        usb.error = CameraError("no frame", "wrist")
+        with patch.object(LocalRecordingCameras, "RETRY_S", 60), LocalRecordingCameras(usb, requests=requests) as cameras:
+            self.wait_for(lambda: "손목 카메라는 연결돼" in (requests.state() or {}).get("message", ""))
+            usb.error = None
+            requests.ask("reconnect")
+            self.wait_for(lambda: self.ready(cameras))
+            self.assertEqual(usb.resets, [False, True])
+            requests.ask("reconnect")
+            time.sleep(.1)
+            self.assertEqual((usb.resets, requests.take()), ([False, True], None))
+
     def test_usb_cameras_deliver_without_blocking_and_recover(self):
         usb = FakeUsbCameras()
+        usb.error = None
         with patch.object(LocalRecordingCameras, "RETRY_S", .01), LocalRecordingCameras(usb) as cameras:
             self.wait_for(lambda: self.ready(cameras))
             images = cameras.snapshot()
             self.assertEqual({name: image[0, 0, 0] for name, image in images.items()}, {"front": 1, "wrist": 2})
-            usb.failing = True
-            self.wait_for(lambda: usb.reopened)
+            usb.error = CameraError("disconnected", "front")
+            self.wait_for(lambda: len(usb.resets) > 1)
+            usb.error = None
             self.wait_for(lambda: self.ready(cameras))
 
     def test_conditions_come_from_the_experiment_file(self):

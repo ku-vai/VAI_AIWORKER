@@ -140,7 +140,8 @@ def _run_real(args):
         model, load = _find_policy(args, resources, fingertip_offset_mm=experiment.fingertip_offset_mm)
         arm, gripper, cameras = resources.enter_context(connect(
             args.robot_ip, args.gripper_ip, force_n=experiment.gripper_force_n, open_width_mm=OPEN_WIDTH_MM,
-            max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), **_cameras(args, experiment)))
+            max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), await_cameras=False,
+            **_cameras(args, experiment)))
         window = resources.enter_context(open_window(
             args.prompt, interactive=True, model_name=model.name, module="real_window_app"))
         settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed,

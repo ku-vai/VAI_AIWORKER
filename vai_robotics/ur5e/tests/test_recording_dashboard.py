@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import QApplication
 from vai_robotics.ur5e.realsense import IMAGE_SHAPE
 from vai_robotics.ur5e.recording_camera import LocalRecordingCameras
 from vai_robotics.ur5e.shared_image import DEFAULT_VIEW, SharedImage, shared_images
+from vai_robotics.ur5e.window_requests import WindowRequests
 from vai_robotics.ur5e.teleop import _dashboard_images, _parse_args
 
 
@@ -44,6 +45,12 @@ class SharedImageTest(unittest.TestCase):
 
     def test_recording_cameras_also_show_their_images(self):
         class Cameras:
+            def reopen(self, *, reset=False):
+                pass
+
+            def close(self):
+                pass
+
             def snapshot(self):
                 time.sleep(.01)
                 return {"front": np.full(IMAGE_SHAPE, 1, np.uint8), "wrist": np.full(IMAGE_SHAPE, 2, np.uint8)}
@@ -93,6 +100,23 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.panel.take_operator_events(), {"record": "save"})
         self.show(dict(return_phase="returning"))
         self.buttons["cancel_home"].click()
+
+    def test_lost_camera_is_named_and_can_be_connected_again(self):
+        requests = WindowRequests.for_cameras(self.images["front"].path.parent)
+        self.panel._show_cameras()
+        self.assertTrue(self.panel.camera_card.isHidden())
+        requests.publish(connected=False, busy=False, message="앞 카메라가 USB에 잡히지 않습니다.")
+        self.panel._show_cameras()
+        self.assertFalse(self.panel.camera_card.isHidden())
+        self.assertIn("앞 카메라", self.panel.camera_problem.text())
+        self.panel.reconnect_button.click()
+        self.assertEqual(requests.take(), "reconnect")
+        requests.publish(connected=False, busy=True, message="재시작")
+        self.panel._show_cameras()
+        self.assertFalse(self.panel.reconnect_button.isEnabled())
+        requests.publish(connected=True, busy=False, message="")
+        self.panel._show_cameras()
+        self.assertTrue(self.panel.camera_card.isHidden())
 
     def test_tasks_are_chosen_from_the_list_or_typed(self):
         tasks = [dict(task="Put the toy in the pot.", episodes=30), dict(task="Fold the towel.", episodes=2)]

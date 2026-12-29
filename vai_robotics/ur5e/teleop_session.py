@@ -198,7 +198,8 @@ class _SessionGripper:
 
 class TeleopSession:
     def __init__(self, device, backend, *, simulation, dry_run, panel, gripper,
-                 gripper_force_n, command_mode, control_law, monotonic, recording=None, event_sink=None, dashboard=None):
+                 gripper_force_n, command_mode, control_law, monotonic, recording=None, event_sink=None, dashboard=None,
+                 return_requests=None):
         self.device = device
         self.backend = backend
         self.simulation = simulation
@@ -223,6 +224,7 @@ class TeleopSession:
         self.tcp_hold = False
         self._hold_received_input = False
         self.home = recording.home if recording is not None else None
+        self._return_requests = return_requests if self.home is not None else None
         self.record_state = "idle"
         self.record_frames = 0
         self._home_deadline = 0.
@@ -240,6 +242,8 @@ class TeleopSession:
         record = self.panel.take_record_request() if self.recording is not None and self.panel is not None else None
         if self.recording is not None and self.panel is not None:
             self._select_task(self.panel.take_task())
+        if self._return_requests is not None:
+            record = self._return_requests.take() or record
         try:
             if self._preview_paused:
                 if isinstance(self.device, QuestInput) and self.panel is not None:
@@ -256,6 +260,9 @@ class TeleopSession:
             elif not self._preview_paused:
                 self.gestures.fault(error, self._control_context, self.device)
             self._pause_preview(view, started, requests, record)
+        if self._return_requests is not None:
+            self._return_requests.publish(dry_run=self.controller.dry_run, phase=self.home.phase,
+                                          message=self.home.message)
         return True
 
     @property

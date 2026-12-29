@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>앞 카메라 맞추기</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101215; color: #e6e9ec; font: 16px/1.45 system-ui, "Noto Sans KR", sans-serif; }
+  main { display: grid; gap: 14px 24px; max-width: 1200px; margin: auto; padding-bottom: 24px; }
+  .picture { position: sticky; top: 0; background: #101215; }
+  img { display: block; width: 100%; max-height: 46vh; aspect-ratio: 4 / 3; object-fit: contain; background: #181b1f; }
+  section { padding: 0 16px; }
+  h1 { margin: 0 0 4px; font-size: 1.5rem; }
+  .good { color: #4cc38a; } .adjust { color: #e3b341; } .error { color: #ff8a80; }
+  p { margin: 0 0 8px; } .muted { color: #8b949e; font-size: .875rem; }
+  ul { list-style: none; margin: 12px 0; padding: 0; }
+  li { display: grid; grid-template-columns: 1fr auto; align-items: baseline; padding: 9px 0; border-top: 1px solid #272c32; }
+  li span:first-child { grid-column: 1 / -1; color: #8b949e; font-size: .8125rem; }
+  li b { font-size: 1.1875rem; } li b:last-child { font-variant-numeric: tabular-nums; }
+  li.done b { color: #4cc38a; }
+  button { width: 100%; min-height: 48px; margin: 6px 0 12px; font: inherit; color: inherit; background: #23282e;
+           border: 1px solid #323940; border-radius: 8px; }
+  button[aria-pressed="true"] { background: #1f4d3a; border-color: #4cc38a; }
+  @media (orientation: landscape) and (min-width: 640px) {
+    main { grid-template-columns: 1.2fr 1fr; padding: 12px; }
+    .picture { align-self: start; top: 12px; } img { max-height: 92vh; } h1 { font-size: 1.25rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="picture"><img id="image" alt="앞 카메라 영상. 초록 선은 로봇이 있어야 할 자리"></div>
+  <section>
+    <h1 id="state">연결하는 중</h1>
+    <p id="note"></p>
+    <ul id="rows"></ul>
+    <p id="shift"></p>
+    <button id="compare" type="button" aria-pressed="false">시연 영상 겹쳐 보기</button>
+    <p class="muted" id="brightness"></p>
+    <p class="muted" id="demonstration"></p>
+    <p class="muted">방향은 모두 카메라 뒤에서 볼 때입니다. 로봇이 초록 선에 겹치면 맞는 것입니다.</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(done => setTimeout(done, ms));
+let compare = false;
+$("compare").onclick = () => {
+  compare = !compare;
+  $("compare").setAttribute("aria-pressed", compare);
+};
+function show(guide) {
+  $("state").textContent = guide.state;
+  $("state").className = guide.tone;
+  for (const name of ["note", "shift", "brightness"]) $(name).textContent = guide[name] || "";
+  if (guide.demonstration) $("demonstration").textContent = "기준 시연: " + guide.demonstration;
+  $("rows").replaceChildren(...(guide.rows || []).map(([name, action, amount, done]) => {
+    const row = document.createElement("li");
+    row.className = done ? "done" : "";
+    for (const [tag, text] of [["span", name], ["b", action], ["b", amount]]) {
+      row.appendChild(document.createElement(tag)).textContent = text;
+    }
+    return row;
+  }));
+}
+async function get(path) {
+  const answer = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(4000)});
+  if (!answer.ok) throw new Error(answer.status);
+  return answer;
+}
+async function follow(update, pause) {
+  for (;;) {
+    if (document.hidden) { await wait(300); continue; }
+    try { await update(); await wait(pause); } catch { await wait(700); }
+  }
+}
+follow(async () => {
+  try { show(await (await get("/state")).json()); }
+  catch (error) {
+    show({state: "연결 끊김", tone: "error", note: "PC의 카메라 맞추기 창과 휴대폰 Wi-Fi를 확인하세요."});
+    throw error;
+  }
+}, 150);
+let last;
+follow(async () => {
+  const url = URL.createObjectURL(await (await get(compare ? "/image?compare" : "/image")).blob());
+  $("image").src = url;
+  if (last) URL.revokeObjectURL(last);
+  last = url;
+}, 80);
+</script>
+</body>
+</html>

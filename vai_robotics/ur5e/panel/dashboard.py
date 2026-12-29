@@ -5,7 +5,7 @@ It speaks the same protocol as the settings panel, whose controls are on a secon
 
 from pathlib import Path
 
-from PyQt5.QtCore import QCoreApplication, QSize, Qt
+from PyQt5.QtCore import QCoreApplication, QSize, Qt, QTimer
 from PyQt5.QtGui import QFontDatabase
 from PyQt5.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
@@ -13,7 +13,9 @@ from PyQt5.QtWidgets import (
 )
 
 from ..controllers import HZ
+from ..camera_alignment_view import describe_cameras
 from ..shared_image import DEFAULT_VIEW, SharedImage
+from ..window_requests import WindowRequests
 from .image_tiles import ImageStage, ImageTile, SceneTile
 from .recording import EpisodeControls
 from .tcp_speed import TCPSpeedComparison
@@ -195,6 +197,7 @@ class RecordingDashboard(PanelWindow):
         self._make_tiles = lambda: {
             "front": ImageTile("전면", sources["front"]), "wrist": ImageTile("손목", sources["wrist"]),
             "scene": SceneTile("로봇", sources["scene"], DEFAULT_VIEW)}
+        self._camera_requests = WindowRequests.for_cameras(sources["front"].path.parent)
         super().__init__(device_name=device_name, **settings)
 
     def _build_window(self, device_name, open_width_mm, robot_ip):
@@ -274,6 +277,20 @@ class RecordingDashboard(PanelWindow):
         self.message_label.hide()
         layout.addWidget(self.message_label)
 
+        cameras = add_section(layout)
+        self.camera_card = cameras.parentWidget()
+        cameras.addWidget(make_label("카메라 연결 끊김", emphasis=1))
+        self.camera_problem = make_label("", wrap=True)
+        cameras.addWidget(self.camera_problem)
+        cameras.addWidget(make_label("자동으로 계속 다시 연결합니다. 창을 닫지 않아도 됩니다.", role="muted", wrap=True))
+        self.reconnect_button = QPushButton("카메라 다시 연결")
+        self.reconnect_button.clicked.connect(lambda: self._camera_requests.ask("reconnect"))
+        cameras.addWidget(self.reconnect_button)
+        self._show_cameras()
+        self._camera_timer = QTimer(page, interval=250)
+        self._camera_timer.timeout.connect(self._show_cameras)
+        self._camera_timer.start()
+
         task = add_section(layout)
         task.addWidget(make_label("태스크", role="muted"))
         self.task_label = make_label("", wrap=True, emphasis=1)
@@ -303,6 +320,13 @@ class RecordingDashboard(PanelWindow):
         bottom.addWidget(leave, 1)
         layout.addLayout(bottom)
         return page
+
+    def _show_cameras(self):
+        problem, can_reconnect = describe_cameras(self._camera_requests.state())
+        self.camera_card.setVisible(problem is not None)
+        if problem is not None:
+            set_status_text(self.camera_problem, problem)
+        self.reconnect_button.setEnabled(can_reconnect)
 
     def _build_settings(self, device_name, open_width_mm):
         """Build the page with the controls of the settings panel. Return the layout for the recording settings."""

@@ -130,8 +130,8 @@ class RealSessionTest(unittest.TestCase):
     def test_lost_cameras_end_the_run_and_come_back_while_idle(self):
         opened = []
 
-        def reopen():
-            opened.append(session._phase)  # the window may still show the phase before
+        def reopen(*, reset):
+            opened.append((session._phase, reset))  # the window may still show the phase before
             if len(opened) == 1:
                 raise RuntimeError("No device connected")
             self.cameras.error = None
@@ -146,7 +146,15 @@ class RealSessionTest(unittest.TestCase):
             sent = len(self.arm.commands)
             self.window.requests.append(dict(run="reach"))
             self.wait(lambda: len(self.arm.commands) > sent + 20)
-        self.assertEqual(opened, ["idle", "idle"])
+        self.assertEqual(opened, [("idle", False), ("idle", True)])
+
+    def test_does_not_start_without_images(self):
+        self.cameras.error = RuntimeError("No D435i")
+        session = self.open()
+        self.wait(lambda: session._camera_error and session._ready)
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: "Cannot start. No camera images. No D435i" in session._note)
+        self.assertEqual(self.arm.commands, [])
 
     def test_lowest_height_holds(self):
         low = FakeArm().pose()[0][2] - .01
@@ -408,7 +416,7 @@ class RealSessionTest(unittest.TestCase):
                 self.assertFalse(self.arm.motion_enabled)
                 self.cameras.error = self.arm.fault = self.error = None
                 self.window.silent = False
-                self.wait(lambda: self.phase == "idle")
+                self.wait(lambda: self.phase == "idle" and self.window.shown[-1][1] is not None)
 
     def test_start_failure_is_shown(self):
         self.arm.enable_error = RuntimeError("The robot already has an active or paused program.")

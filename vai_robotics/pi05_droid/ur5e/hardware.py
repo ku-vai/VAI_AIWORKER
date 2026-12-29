@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 from vai_robotics.ur5e.real import RealUR5e
-from vai_robotics.ur5e.realsense import RealSenseCameras
+from vai_robotics.ur5e.realsense import CameraError, RealSenseCameras
 from vai_robotics.ur5e.recording_camera import RecordingCameras
 from vai_robotics.ur5e.rg2 import RG2
 from .policy import Observation
@@ -14,8 +14,11 @@ from .policy import Observation
 
 @contextmanager
 def connect(robot_ip, gripper_ip, *, front=None, wrist=None, front_serial=None, wrist_serial=None,
-            wrist_exposure_ms=None, max_lead=None, **gripper):
-    """Yield the arm, gripper and cameras once all of them deliver data. The arm starts receive-only."""
+            wrist_exposure_ms=None, max_lead=None, await_cameras=True, **gripper):
+    """Yield the arm, gripper and cameras once all of them deliver data. The arm starts receive-only.
+
+    Without `await_cameras`, local cameras may still be missing. The caller has to reopen them.
+    """
     if bool(front) != bool(wrist) or (front and (front == wrist or front_serial or wrist_serial)):
         raise ValueError("Select two separate ZMQ endpoints or use two local RealSense devices.")
     if front and wrist_exposure_ms is not None:
@@ -28,14 +31,23 @@ def connect(robot_ip, gripper_ip, *, front=None, wrist=None, front_serial=None, 
         grip = resources.enter_context(RG2(gripper_ip, **gripper))
         source = (RecordingCameras({"front": front, "wrist": wrist}) if front
                   else RealSenseCameras(front_serial, wrist_serial, wrist_exposure_ms))
-        cameras = resources.enter_context(source)
+        if front or await_cameras:
+            cameras = resources.enter_context(source)
+        else:
+            cameras = source
+            resources.callback(cameras.close)
+            try:
+                cameras.reopen()
+            except CameraError as exc:
+                print(f"Starting without cameras. {exc}")
         deadline = time.monotonic() + 4.
         while True:
             arm.pose()
             try:
                 if grip.width_mm is None:
                     raise RuntimeError(f"Waiting for RG2 feedback: {grip.status}")
-                cameras.snapshot()
+                if front or await_cameras:
+                    cameras.snapshot()
                 break
             except RuntimeError:
                 if time.monotonic() >= deadline:

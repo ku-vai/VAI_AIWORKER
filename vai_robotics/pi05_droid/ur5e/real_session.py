@@ -228,7 +228,7 @@ class RealSession:
     # Cameras and window, in the feed thread
 
     def _feed(self):
-        sent, panel, seen = 0., None, time.monotonic()
+        sent, panel, seen, reset = 0., None, time.monotonic(), False
         while not self._closing.is_set():
             start = time.monotonic()
             try:
@@ -249,10 +249,13 @@ class RealSession:
             if now - seen > _CAMERA_REOPEN_S and self._phase == _IDLE and hasattr(self._cameras, "reopen"):
                 print(f"Opening the cameras again. {self._camera_error}")
                 try:
-                    self._cameras.reopen()
+                    self._cameras.reopen(reset=reset)
                     print("The cameras are back.")
+                    reset = False
                 except Exception as exc:
                     self._camera_error = str(exc)
+                    # A camera that is on the USB bus but gives no image often needs a restart.
+                    reset = not getattr(exc, "missing", False)
                 seen = time.monotonic()
             # Network cameras return at once, USB cameras wait for the next frame.
             self._closing.wait(max(0., 1 / 30 - (time.monotonic() - start)))
@@ -356,6 +359,8 @@ class RealSession:
 
     def _start_run(self, task):
         self._check_gripper()
+        if self._camera[0] is None or time.monotonic() - self._camera[0] > _CAMERA_TIMEOUT_S:
+            raise RuntimeError(f"No camera images. {self._camera_error}")
         xyz, rotation = self._arm.pose()
         self._closed = None
         low, high = self._box(rotation)

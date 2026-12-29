@@ -92,6 +92,15 @@ class RealSenseTest(unittest.TestCase):
             self.assertEqual(set(cameras.snapshot()), {"front", "wrist"})
         front.stop.assert_called_once()
 
+    def test_restarts_both_cameras_before_opening_them_again(self):
+        cameras = RealSenseCameras()
+        self.devices.append(device("X", "Another camera", "3.2"))
+        with patch.object(RealSenseCameras, "RESET_S", 0):
+            cameras.reopen(reset=True)
+        self.addCleanup(cameras.close)
+        self.assertEqual([one.hardware_reset.called for one in self.devices], [True, True, False])
+        self.assertEqual(set(cameras.snapshot()), {"front", "wrist"})
+
     def test_second_camera_start_failure_closes_first(self):
         self.wrist.start.side_effect = RuntimeError("Device busy")
         with self.assertRaisesRegex(RuntimeError, "wrist"), RealSenseCameras():

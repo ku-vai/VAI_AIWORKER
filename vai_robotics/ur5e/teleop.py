@@ -15,7 +15,7 @@ from .teleop_session import TeleopSession, clutch_text, operator_state
 
 def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper=None,
                gripper_force_n=DEFAULT_GRIP_FORCE_N, command_mode="eef-delta", control_law="position",
-               recording=None, dashboard=None, scene_image=None):
+               recording=None, dashboard=None, scene_image=None, return_requests=None):
     run_mode = "DRY RUN" if dry_run else ("SIM RUN" if sim else "REAL RUN")
     with teleop_event_log() as record:
         started = (f"Session started · {run_mode} · backend={'sim' if sim else 'real'} · "
@@ -27,7 +27,8 @@ def run_teleop(device, backend, *, sim=False, dry_run=False, panel=None, gripper
         try:
             session = TeleopSession(device, backend, simulation=sim, dry_run=dry_run, panel=panel, gripper=gripper,
                                     gripper_force_n=gripper_force_n, command_mode=command_mode, control_law=control_law,
-                                    monotonic=time.monotonic, recording=recording, event_sink=record, dashboard=dashboard)
+                                    monotonic=time.monotonic, recording=recording, event_sink=record, dashboard=dashboard,
+                                    return_requests=return_requests)
             reason = _run_control_loop(session, backend, sim, panel, gripper, scene_image)
         except BaseException as error:
             reason = type(error).__name__
@@ -187,10 +188,12 @@ def _recording_cameras(args, stack, images=None):
     if not args.for_pi05:
         return stack.enter_context(RecordingCameras(args.camera_endpoints))
     from .realsense import RealSenseCameras
+    from .window_requests import WindowRequests
 
     return stack.enter_context(LocalRecordingCameras(
-        stack.enter_context(RealSenseCameras(wrist_exposure_ms=args.wrist_exposure_ms)),
-        images=images and {name: images[name] for name in ("front", "wrist")}))
+        RealSenseCameras(wrist_exposure_ms=args.wrist_exposure_ms),
+        images=images and {name: images[name] for name in ("front", "wrist")},
+        requests=images and WindowRequests.for_cameras(images["front"].path.parent)))
 
 
 def _make_panel(args, dry_run, profile=None, images=None):
@@ -292,11 +295,16 @@ def main(argv=None):
             gripper = stack.enter_context(RG2(args.gripper_ip, force_n=args.gripper_force_n,
                                               open_width_mm=args.open_width_mm or DEFAULT_OPEN_WIDTH_MM))
         stack.enter_context(backend)
+        return_requests = None
+        if images is not None:
+            from .window_requests import WindowRequests
+
+            return_requests = WindowRequests.for_return(images["front"].path.parent)
         try:
             run_teleop(device, backend, sim=simulation, dry_run=dry_run, panel=panel, gripper=gripper,
                        gripper_force_n=args.gripper_force_n, command_mode=args.command_mode,
                        control_law=args.control_law, recording=recording, dashboard=dashboard,
-                       scene_image=images and images["scene"])
+                       scene_image=images and images["scene"], return_requests=return_requests)
         except KeyboardInterrupt:
             pass
 

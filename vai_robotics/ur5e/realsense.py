@@ -9,24 +9,36 @@ import numpy as np
 IMAGE_SHAPE = 480, 640, 3
 
 
+class CameraError(RuntimeError):
+    """A camera that is not on the USB bus (`missing`), or that is but gives no image."""
+
+    def __init__(self, message, role, *, missing=False):
+        super().__init__(message)
+        self.role, self.missing = role, missing
+
+
 def _select(devices, role, model, serial):
     if serial is not None:
         if serial in devices:
             return serial
-        raise RuntimeError(f"{role} camera {serial!r} not found. Connected devices: {devices}")
+        raise CameraError(f"{role} camera {serial!r} not found. Connected devices: {devices}", role, missing=True)
     matches = [s for s, name in devices.items() if model.lower() in name.lower()]
     if len(matches) != 1:
-        raise RuntimeError(f"Expected one {model} for {role}. Specify {role}_serial. Connected devices: {devices}")
+        raise CameraError(f"Expected one {model} for {role}. Specify {role}_serial. Connected devices: {devices}",
+                          role, missing=not matches)
     return matches[0]
 
 
 class RealSenseCameras:
     """Open a front D435i and a wrist D405, or explicitly select each by serial."""
 
+    RESET_S = 3.  # A camera leaves the USB bus only a moment after the order to restart.
+
     def __init__(self, front_serial=None, wrist_serial=None, wrist_exposure_ms=None):
         self._requested = {"front": front_serial, "wrist": wrist_serial}
         self._wrist_exposure_ms = wrist_exposure_ms  # None leaves automatic exposure on
-        self._pipes = {}
+        self._pipes, self._resources = {}, ExitStack()
+        self._why_closed = None  # the reason that reopen() failed, so that snapshot() can repeat it
 
     def __enter__(self):
         try:
@@ -58,8 +70,8 @@ class RealSenseCameras:
                         pipe.start(config)
                     except RuntimeError as exc:
                         if fps == 15:
-                            raise RuntimeError(f"Cannot start {role} camera {serial} at 640x480 RGB. "
-                                               f"Check USB access and close other camera apps. {exc}") from exc
+                            raise CameraError(f"Cannot start {role} camera {serial} at 640x480 RGB. "
+                                              f"Check USB access and close other camera apps. {exc}", role) from exc
                     else:
                         break
                 stack.callback(pipe.stop)
@@ -80,28 +92,56 @@ class RealSenseCameras:
         self._pipes.clear()
         self._resources.close()
 
-    def reopen(self):
-        """Find and start both cameras again after a USB disconnect, with the same settings."""
+    def close(self):
         try:
             self.__exit__()
         except RuntimeError:
             pass  # A device that is gone cannot be stopped.
-        self.__enter__()
+
+    def reopen(self, *, reset=False):
+        """Find and start both cameras again after a USB disconnect, with the same settings.
+
+        `reset` also restarts the cameras themselves, as unplugging them would.
+        """
+        self.close()
+        try:
+            if reset:
+                self._restart_devices()
+            self.__enter__()
+        except CameraError as exc:
+            self._why_closed = CameraError(str(exc), exc.role, missing=exc.missing)
+            raise
+        self._why_closed = None
+
+    def _restart_devices(self):
+        import pyrealsense2 as rs
+
+        def present():
+            return {device.get_info(rs.camera_info.serial_number): device for device in rs.context().query_devices()
+                    if any(model in device.get_info(rs.camera_info.name).lower() for model in ("d435i", "d405"))}
+
+        devices = present()
+        for device in devices.values():
+            device.hardware_reset()
+        time.sleep(self.RESET_S)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not devices.keys() <= present().keys():
+            time.sleep(.5)
 
     def _read(self, role, pipe, timeout_ms):
         try:
             color = pipe.wait_for_frames(timeout_ms).get_color_frame()
         except RuntimeError as exc:
-            raise RuntimeError(f"No fresh {role} frame. Check camera {self.serials[role]}. {exc}") from exc
+            raise CameraError(f"No fresh {role} frame. Check camera {self.serials[role]}. {exc}", role) from exc
         if not color or color.get_frame_number() <= self._last.get(role, -1):
-            raise RuntimeError(f"Missing or stale {role} RGB frame from {self.serials[role]}.")
+            raise CameraError(f"Missing or stale {role} RGB frame from {self.serials[role]}.", role)
         self._last[role] = color.get_frame_number()
         return color
 
     def snapshot(self):
         """Discard queued frames after inference and return independent RGB arrays."""
         if not self._pipes:
-            raise RuntimeError("Open RealSenseCameras as a context manager first.")
+            raise self._why_closed or RuntimeError("Open RealSenseCameras as a context manager first.")
         for pipe in self._pipes.values():
             pipe.poll_for_frames()
         start = time.monotonic()

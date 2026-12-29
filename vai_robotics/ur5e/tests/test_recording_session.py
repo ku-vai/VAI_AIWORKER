@@ -15,6 +15,7 @@ from vai_robotics.ur5e.inputs.quest import QuestInput
 from vai_robotics.ur5e.sim_teleop import SimBackend
 from vai_robotics.ur5e.teleop_session import TeleopSession
 from vai_robotics.ur5e.teleop_types import InputSample
+from vai_robotics.ur5e.window_requests import WindowRequests
 
 
 class RecordingSessionTest(unittest.TestCase):
@@ -298,6 +299,44 @@ class RecordingSessionTest(unittest.TestCase):
                     status = self.tick()
                 self.assertEqual(status["return_phase"], "returning")
                 backend.command_joints.assert_called()
+
+    def test_another_window_can_ask_for_the_return_only_in_real_run(self):
+        backend = Mock()
+        backend.pose.return_value = np.array([0.4, 0.0, 0.3]), Rotation.identity()
+        backend.joints.return_value = np.deg2rad([-90., -90, 90, -90, -90, 0])
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run):
+                backend.command_joints.reset_mock()
+                gripper = Mock(open_width_mm=75., width_mm=75., status="RG2")
+                gripper.recording_widths.return_value = 75., 75.
+                self.open_session(backend, simulation=False, dry_run=dry_run, gripper=gripper,
+                                  initial_joints_deg=[-82, -90, 90, -90, -90, 0])
+                self.session._return_requests = requests = WindowRequests.for_return(self.root)
+                self.tick()
+                self.assertEqual((requests.state()["dry_run"], requests.state()["phase"]), (dry_run, "idle"))
+                requests.ask("home")
+                with patch("vai_robotics.ur5e.window_requests.time.monotonic", return_value=time.monotonic() + 5):
+                    self.assertEqual(self.tick()["return_phase"], "idle")  # An old click is forgotten.
+                requests.ask("home")
+                for _ in range(20):
+                    self.tick()
+                self.assertEqual(requests.state()["phase"], "returning")
+                self.assertEqual(backend.command_joints.called, not dry_run)
+                requests.ask("cancel_home")
+                self.assertEqual(self.tick()["return_phase"], "idle")
+                self.assertEqual(requests.state()["phase"], "idle")
+
+    def test_return_asked_without_a_quest_waits_for_nothing(self):
+        backend = self.enterContext(SimBackend(headless=True))
+        self.open_session(backend, simulation=True, initial_joints_deg=[-82, -90, 90, -90, -90, 0])
+        device = self.session.device = QuestInput("localhost")
+        device.receiver = Mock()
+        device.receiver.latest.return_value = None
+        self.tick()
+        self.tick(record="home")
+        for _ in range(20):
+            status = self.tick()
+        self.assertEqual(status["return_phase"], "returning", status["return_message"])
 
     def test_grip_or_tracking_loss_cancels_an_active_return(self):
         backend = self.enterContext(SimBackend(headless=True))

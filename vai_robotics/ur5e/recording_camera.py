@@ -159,29 +159,49 @@ class RecordingCameras:
         self.close()
 
 
+_CAMERA_NAMES = {"front": "앞 카메라", "wrist": "손목 카메라"}
+
+
+def describe_camera_error(error):
+    """Say in the window which camera fails and whether its cable is the thing to look at."""
+    name = _CAMERA_NAMES.get(getattr(error, "role", None))
+    if name is None:
+        return f"카메라를 열지 못했습니다. {error}"
+    if error.missing:
+        return f"{name}가 USB에 잡히지 않습니다. 케이블을 다시 꽂아 주세요."
+    return f"{name}는 연결돼 있지만 영상이 오지 않습니다."
+
+
 class LocalRecordingCameras(RecordingCameras):
     """Read the policy's USB cameras in a thread, since waiting for a frame would hold up the control loop.
 
-    `cameras` is an opened RealSenseCameras. After a USB disconnect it is opened again between episodes.
+    `cameras` is a RealSenseCameras that is not open yet. It is opened here, and again whenever it fails.
     """
 
     RETRY_S = 2.
 
-    def __init__(self, cameras, *, images=None):
-        """Also copy each frame to the SharedImage of its name in `images`, for display."""
+    def __init__(self, cameras, *, images=None, requests=None):
+        """Also copy each frame to the SharedImage of its name in `images`, for display.
+
+        `requests` are the WindowRequests with which a window shows the state and asks to try again at once.
+        """
         super().__init__(dict.fromkeys(("front", "wrist")))
         self._cameras = cameras
         self._images = images or {}
+        self._requests = requests
 
     def _run(self):
+        self._set_failure("카메라를 여는 중입니다.")
+        opened = reset = False
         while not self._stop.is_set():
             try:
+                if not opened:
+                    self._cameras.reopen(reset=reset)
+                    opened = True
                 images = self._cameras.snapshot()
             except Exception as exc:
-                self._set_failure(f"Recording cameras: {exc}")
-                self._stop.wait(self.RETRY_S)
-                if not self._stop.is_set():
-                    self._reopen()
+                self._set_failure(describe_camera_error(exc))
+                opened, reset = False, self._wait_to_retry()
                 continue
             received = time.monotonic()
             for image in images.values():
@@ -191,13 +211,29 @@ class LocalRecordingCameras(RecordingCameras):
                 self._failure = None
             for name, shown in self._images.items():
                 shown.write(images[name])
+            self._publish(connected=True, busy=False, message="")
+            if self._requests is not None:
+                self._requests.take()  # There is nothing to reconnect.
 
-    def _reopen(self):
-        try:
-            self._cameras.reopen()
-        except Exception as exc:
-            self._set_failure(f"Recording cameras: {exc}")
+    def _wait_to_retry(self):
+        """Wait until the next attempt. Return whether somebody asked for it, which also restarts the cameras."""
+        deadline = time.monotonic() + self.RETRY_S
+        while not self._stop.is_set() and time.monotonic() < deadline:
+            if self._requests is not None and self._requests.take() == "reconnect":
+                self._publish(connected=False, busy=True, message="카메라를 재시작하는 중입니다. 10초쯤 걸립니다.")
+                return True
+            self._stop.wait(.05)
+        return False
+
+    def _publish(self, **state):
+        if self._requests is not None:
+            self._requests.publish(**state)
 
     def _set_failure(self, message):
         with self._lock:
             self._failure = message
+        self._publish(connected=False, busy=False, message=message)
+
+    def close(self):
+        super().close()
+        self._cameras.close()

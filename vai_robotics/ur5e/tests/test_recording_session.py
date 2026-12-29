@@ -270,6 +270,35 @@ class RecordingSessionTest(unittest.TestCase):
         backend.command_joints.assert_not_called()
         backend.set_motion_enabled.assert_not_called()
 
+    def test_real_return_opens_the_gripper_before_the_arm_moves(self):
+        start = np.deg2rad([-90., -90, 90, -90, -90, 0])
+        for opens, grip in ((True, False), (False, False), (True, True)):
+            with self.subTest(opens=opens, grip=grip):
+                backend = Mock()
+                backend.pose.return_value = np.array([0.4, 0.0, 0.3]), Rotation.identity()
+                backend.joints.return_value = start
+                gripper = Mock(open_width_mm=75., width_mm=20., status="RG2")
+                gripper.recording_widths.return_value = 20., 0.
+                self.open_session(backend, simulation=False, gripper=gripper, initial_joints_deg=[-82, -90, 90, -90, -90, 0])
+                self.tick()
+                gripper.drive.assert_not_called()
+                self.assertEqual(self.tick(record="home")["return_phase"], "opening")
+                for _ in range(50):
+                    self.assertEqual(self.tick()["return_phase"], "opening")
+                backend.command_joints.assert_not_called()
+                gripper.drive.assert_called_with(False)
+                if grip:  # The operator takes over again.
+                    self.assertEqual(self.tick(self.held)["return_phase"], "idle")
+                    gripper.drive.reset_mock()
+                    self.tick()
+                    gripper.drive.assert_not_called()
+                    continue
+                gripper.width_mm = 74. if opens else 20.  # A gripper that cannot open does not hold up the arm for long.
+                for _ in range(20 if opens else 80):
+                    status = self.tick()
+                self.assertEqual(status["return_phase"], "returning")
+                backend.command_joints.assert_called()
+
     def test_grip_or_tracking_loss_cancels_an_active_return(self):
         backend = self.enterContext(SimBackend(headless=True))
         self.open_session(backend, simulation=True, initial_joints_deg=[-65, -90, 90, -90, -90, 0])

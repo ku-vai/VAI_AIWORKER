@@ -149,12 +149,21 @@ class _SessionGripper:
             if self.hardware is not None:
                 self.hardware.set_open_width(width)
 
-    def update(self, device, sample, *, dry_run, run_switch_requested, monotonic):
+    @property
+    def is_open(self):
+        width = self.hardware.width_mm
+        return width is not None and width >= self.open_width_mm - 5.
+
+    def update(self, device, sample, *, dry_run, run_switch_requested, monotonic, release=False):
+        """Follow the input, or open the real gripper whatever the input is if `release` is set."""
         chord = sample.gripper_chord if sample is not None else getattr(device, "gripper_chord", None)
         self.chord = chord
         measured = None
         if self.hardware is not None:
-            self.hardware.update(None if dry_run or run_switch_requested else chord)
+            if release and not dry_run:
+                self.hardware.drive(False)
+            else:
+                self.hardware.update(None if dry_run or run_switch_requested else chord)
             measured = self.hardware.width_mm
             if measured is not None:
                 self.baseline_mm = measured
@@ -350,7 +359,8 @@ class TeleopSession:
         width = self.gripper.update(None if returning else self.device, None if returning else sample,
                                     dry_run=self.controller.dry_run,
                                     run_switch_requested=returning or run_switch or self._validation_release_required,
-                                    monotonic=self.monotonic)
+                                    monotonic=self.monotonic,
+                                    release=returning and self.home.phase in ("opening", "checking", "returning"))
         recording_status = self._record_tick(request, observation, started, acknowledge=acknowledge_record)
         self._render(view, width, started)
         self._report(sample, width, started, recording_status, view)
@@ -499,7 +509,7 @@ class TeleopSession:
         arm.plan(None, now, measured=measured, measured_joints=joints)
         if self.connected_preview is not None:
             self.connected_preview.plan_comparison(arm, None, now, scale=1., values=None)
-        if home.phase in ("saving", "waiting"):
+        if home.phase in ("saving", "waiting", "opening"):
             self.backend.hold()
         if home.phase == "saving":
             return True
@@ -509,12 +519,19 @@ class TeleopSession:
                 return True
             if not released:
                 return True
+            if self.gripper.hardware is not None and not arm.dry_run:
+                home.phase = "opening"  # Let go of the object before the arm moves.
+                home.message = "Initial pose · 그리퍼 여는 중"
+                self._home_deadline = now + 2.
+                return True
         elif not released:
             self.backend.hold()
             home.stop("조작 입력 또는 추적 중단 · 복귀 취소")
             return True
+        if home.phase == "opening" and not self.gripper.is_open and now <= self._home_deadline:
+            return True
         try:
-            if home.phase == "waiting":
+            if home.phase in ("waiting", "opening"):
                 home.start(joints, now)
             home.advance(self.backend, joints, now, dry_run=arm.dry_run, simulation=self.simulation)
         except (ValueError, TargetValidationExpired) as error:
@@ -732,7 +749,7 @@ class TeleopSession:
         clutch = clutch_text(self.device, sample, arm.active)
         if self.home is not None and self.home.phase == "checking":
             return "checking-return", clutch
-        if self.home is not None and self.home.phase == "returning":
+        if self.home is not None and self.home.phase in ("opening", "returning"):
             return "returning", clutch
         rings = self.ring_input
         if rings is None or not arm.joint_space:

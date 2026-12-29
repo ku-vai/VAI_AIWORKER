@@ -198,7 +198,7 @@ python -m vai_robotics.ur5e.teleop --backend sim --input spacemouse \
 
 **Initial pose**의 기본값은 세션을 시작한 뒤 처음 수신한 J1–J6 실측값이다. 로봇을 원하는 자세로 이동해 버튼을 놓고 **Capture pose**를 누르면 현재 관절각을 고정한다. 캡처 자체로 로봇이 움직이지 않는다. 캡처값은 이 체크아웃의 `.cache/ur5e/initial_poses/`에 실기 IP별로 저장하며 시뮬레이션은 별도로 관리한다. **Use session pose**는 저장된 캡처를 지우고 이번 세션의 시작 자세를 선택한다. 여섯 각도를 직접 지정하려면 노트북의 `INITIAL_JOINTS_DEG` 또는 CLI의 `--initial-joints-deg J1 J2 J3 J4 J5 J6`에 도(°) 단위 값을 넣는다. 다음 실행에서 직접 지정한 값, 저장된 캡처, 세션 시작 자세 순으로 적용한다. 패널에서 현재 선택한 기준과 각도를 확인할 수 있다.
 
-수동 복귀는 오른손 **A** 한 번 또는 패널의 **Initial pose**로 요청한다. 복귀 중 **Cancel return** 또는 grip·트리거를 누르면 중단한다. 저장 후 조작 입력 해제를 기다리는 시간은 최대 2초다. 시간이 지나면 **Initial pose**로 다시 요청한다. 복귀 구간은 에피소드에서 제외된다. **DRY RUN**에서는 가상 팔로 경로를 볼 수 있고, **REAL RUN**에서는 관절별 최대 20°/s로 움직인다. 복귀 전에 MuJoCo 모델의 접촉과 관절 범위를 검사하고 실기에서는 UR에 설정된 안전 한계도 확인한다. 현장의 테이블·지그·파지 물체는 모델에 포함되지 않으므로 첫 실기 복귀 전에 이동 공간을 확인한다. 실기의 Joint Impedance 전용 제어 프로그램을 사용 중이면 DRY RUN에서 Position Control을 선택한 뒤 REAL RUN으로 전환해 복귀한다.
+수동 복귀는 오른손 **A** 한 번 또는 패널의 **Initial pose**로 요청한다. 복귀 중 **Cancel return** 또는 grip·트리거를 누르면 중단한다. **REAL RUN**에서는 먼저 그리퍼를 Open Width까지 열고(최대 2초) 팔을 움직이므로, 물고 있던 물체는 그 자리에 떨어진다. 저장 후 조작 입력 해제를 기다리는 시간은 최대 2초다. 시간이 지나면 **Initial pose**로 다시 요청한다. 복귀 구간은 에피소드에서 제외된다. **DRY RUN**에서는 가상 팔로 경로를 볼 수 있고, **REAL RUN**에서는 관절별 최대 20°/s로 움직인다. 복귀 전에 MuJoCo 모델의 접촉과 관절 범위를 검사하고 실기에서는 UR에 설정된 안전 한계도 확인한다. 현장의 테이블·지그·파지 물체는 모델에 포함되지 않으므로 첫 실기 복귀 전에 이동 공간을 확인한다. 실기의 Joint Impedance 전용 제어 프로그램을 사용 중이면 DRY RUN에서 Position Control을 선택한 뒤 REAL RUN으로 전환해 복귀한다.
 
 `--record-dir` 기본값은 `datasets/ur5e`, `--record-task` 기본값은 `UR5e teleoperation`이다. 실제 Dataset 디렉터리는 `<record-dir>/<sim|real>/<command-mode>-<control-law>`다. 노트북에서는 `RECORD_DIR`, `RECORD_TASK`, `RECORD_CAMERAS`를 설정한다. 기본값은 로봇 상태와 명령만 기록한다.
 

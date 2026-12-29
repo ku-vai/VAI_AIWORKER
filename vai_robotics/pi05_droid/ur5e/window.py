@@ -81,9 +81,9 @@ def _jpeg(image):
 
 
 @contextmanager
-def open_window(task, *, interactive, module="window_app"):
+def open_window(task, *, interactive, model_name, module="window_app"):
     """Open the window. A finished replay stays on screen after this process releases the GPU."""
-    process = _spawn(json.dumps(dict(task=task, interactive=interactive)), module)
+    process = _spawn(json.dumps(dict(task=task, interactive=interactive, model_name=model_name)), module)
     keep = False
     try:
         if process.stdout.readline().strip() != b"ready":

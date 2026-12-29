@@ -16,7 +16,7 @@ import mujoco
 import numpy as np
 
 from .. import DROID_HZ
-from .panel import BAR_HEIGHT, draw_observation, draw_task_bar, panel_size
+from .panel import BAR_HEIGHT, draw_observation, draw_sign, draw_task_bar, panel_size
 from .scene import build_model
 
 
@@ -70,13 +70,14 @@ class App:
 
     objects = True  # show the table and block of the simulation
 
-    def __init__(self, task, *, interactive):
+    def __init__(self, task, *, interactive, model_name):
         self.interactive = interactive
+        self.model_name = model_name  # of the policy
         self.model = build_model(objects=self.objects)
         self.data = mujoco.MjData(self.model)
         glfw.window_hint(glfw.SAMPLES, 4)
         width, height = glfw.get_video_mode(glfw.get_primary_monitor()).size
-        self.handle = glfw.create_window(width * 2 // 3, height * 2 // 3, "UR5e | pi05_droid", None, None)
+        self.handle = glfw.create_window(width * 2 // 3, height * 2 // 3, f"UR5e | {model_name}", None, None)
         if not self.handle:
             raise SystemExit("Cannot create the MuJoCo window.")
         glfw.set_window_size_limits(self.handle, 800, 500, glfw.DONT_CARE, glfw.DONT_CARE)
@@ -267,6 +268,11 @@ class App:
 
     def _draw_scene(self, width, height):
         self._draw_model(mujoco.MjrRect(0, 0, width, height))
+        self._draw_sign("MODEL", self.model_name, 12, 12, height)
+
+    def _draw_sign(self, title, text, x, y, height, **style):
+        scale = min(1.5, max(.65, height / 1440))
+        self._draw(title, (text, scale), x, y, lambda: draw_sign(title, text, scale, **style))
 
     def _draw_model(self, area):
         mujoco.mjv_updateScene(self.model, self.data, self.options, None, self.camera,

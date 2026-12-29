@@ -41,7 +41,7 @@ from vai_robotics.pi05_droid.ur5e.window_app import App
 glfw.init_hint(glfw.PLATFORM, glfw.PLATFORM_NULL)
 assert glfw.init()
 glfw.window_hint(glfw.CONTEXT_CREATION_API, glfw.OSMESA_CONTEXT_API)
-window = App("reach", interactive=True)
+window = App("reach", interactive=True, model_name="toy-alpha1")
 
 def picture():
     with patch.object(glfw, "swap_buffers"):
@@ -95,7 +95,7 @@ window.context.free()
 glfw.destroy_window(window.handle)
 
 # A given run is shown once and then repeated with the images that belong to each step.
-window = App("reach", interactive=False)
+window = App("reach", interactive=False, model_name="toy-alpha1")
 assert not window.start_replay(), "nothing to replay yet"
 window.receive({"event": "start"})
 start = window.data.qpos.tolist()
@@ -131,8 +131,10 @@ def frame(name, colour):
     Image.new("RGB", (640, 480), colour).save(data, format="PNG")
     return name, base64.b64encode(data.getvalue()).decode()
 
-def live(phase, images=True, error="", video=False):
-    window.receive(dict(status=dict(phase=phase, qpos=window.data.qpos.tolist(), xyz_mm=[1., 2., 3.], width_mm=None, video=video),
+def live(phase, images=True, error="", video=False, locked=False, now=0., actions=0):
+    window.receive(dict(status=dict(phase=phase, qpos=window.data.qpos.tolist(), xyz_mm=[1., 2., 3.], width_mm=None, video=video,
+                                    gripper_locked=locked, filtered=dict(
+                                        actions=actions, height=dict(unit="mm", count=3, largest=12., now=now))),
                         images=dict([frame("front", (250, 0, 250)), frame("wrist", (0, 250, 250))]) if images else None,
                         note="", camera_error=error, observation=None))
     return picture()
@@ -149,6 +151,11 @@ def share(pixels, colour):
     return (np.abs(pixels.astype(int) - colour).max(-1) < 3).mean()
 
 pixels = live("loading")
+with patch.object(window, "_draw_sign"):
+    without = picture()
+changed = np.argwhere((pixels != without).any(-1))
+assert len(changed) > 200, "the model's name is not visible"
+assert changed[:, 0].max() < window._bar_origin[1], "the model's name covers the task bar"
 assert button_colour(pixels) == [217, 88, 79], "STOP is not visible"
 assert min(share(pixels, (250, 0, 250)), share(pixels, (0, 250, 250))) > .1, "cameras are not visible"
 assert "button1" not in window._bar_parts or not click("button1"), "START works without a model"
@@ -165,6 +172,11 @@ for phase in ("idle", "executing"):
     live(phase)
     assert click("button") == [{"stop": True}]
 assert not click("button1") and not click("button2"), "START or RESET works during a run"
+alarm = share(live("idle", locked=True), (217, 88, 79)) - share(live("idle"), (217, 88, 79))
+assert alarm > .005, "a locked gripper is not visible"
+counted = live("idle", actions=8)
+assert (counted != live("idle")).any(-1).sum() > 500, "the filtered actions are not visible"
+assert share(live("executing", actions=8, now=12.), (255, 184, 77)) > share(counted, (255, 184, 77)), "a limit at work is not highlighted"
 pixels = live("idle", images=False, error="stale frame")
 assert share(pixels, (250, 0, 250)) == share(pixels, (0, 250, 250)) == 0, "an old camera image is still visible"
 window.close()
@@ -218,7 +230,7 @@ class WindowTest(unittest.TestCase):
     def test_requests_interrupt_a_run_and_closing_ends_the_session(self):
         script = {"ready": [{"run": "reach"}], "step": [{"stop": True}, {"run": "grasp"}], "end": []}
         with patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-c", _PEER, json.dumps(script))):
-            with open_window("reach", interactive=True) as window:
+            with open_window("reach", interactive=True, model_name="toy") as window:
                 tasks = window.tasks()
                 self.assertEqual(next(tasks), "reach")
                 while window.show(np.zeros(19)):
@@ -232,11 +244,11 @@ class WindowTest(unittest.TestCase):
     def test_window_outlives_a_finished_run_but_not_a_failed_one(self):
         peer = "import sys; print('ready', flush=True); sys.stdin.read(); sys.exit(7)"
         with patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-c", peer)) as spawn:
-            with open_window("reach", interactive=False) as window:
+            with open_window("reach", interactive=False, model_name="toy") as window:
                 process = window._process
                 self.assertTrue(window.show(np.zeros(19)))
             self.assertEqual(process.wait(timeout=5), 7)  # It ended by itself, at the end of the stream.
-            with self.assertRaisesRegex(ValueError, "policy"), open_window("reach", interactive=False) as window:
+            with self.assertRaisesRegex(ValueError, "policy"), open_window("reach", interactive=False, model_name="toy") as window:
                 process = window._process
                 raise ValueError("policy")
             self.assertLess(process.returncode, 0)
@@ -247,7 +259,7 @@ class WindowTest(unittest.TestCase):
         module = "vai_robotics.pi05_droid.ur5e.window_app"
         with patch.dict(os.environ, environment, clear=True), self.assertRaisesRegex(RuntimeError, "MuJoCo window"), \
                 patch.object(window_module, "_spawn", side_effect=lambda options, module: _pipe("-m", module, options)), \
-                open_window("reach", interactive=True):
+                open_window("reach", interactive=True, model_name="toy"):
             pass
 
 

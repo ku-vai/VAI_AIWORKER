@@ -15,7 +15,7 @@ import glfw
 import mujoco
 from PIL import Image
 
-from .panel import BAR_HEIGHT, draw_camera, panel_size
+from .panel import BAR_HEIGHT, draw_camera, draw_filtered, panel_size
 from .window_app import App, main, request
 
 
@@ -27,14 +27,14 @@ _GAP = 12
 class RealApp(App):
     objects = False
 
-    def __init__(self, task, *, interactive):
-        super().__init__(task, interactive=interactive)
+    def __init__(self, task, *, interactive, model_name):
+        super().__init__(task, interactive=interactive, model_name=model_name)
         self.views = {"front": None, "wrist": None}
         self.status, self.camera_error = None, ""
         self._received = self._reported = 0.
         self.camera.distance = 1.05
         glfw.set_window_size_limits(self.handle, 1100, 620, glfw.DONT_CARE, glfw.DONT_CARE)
-        glfw.set_window_title(self.handle, "UR5e | pi05_droid | REAL ROBOT")
+        glfw.set_window_title(self.handle, f"UR5e | {model_name} | REAL ROBOT")
         glfw.set_window_focus_callback(self.handle, lambda _, focused: None if focused else self.stop())
 
     @property
@@ -99,7 +99,7 @@ class RealApp(App):
         return "STOP", "START", "RESET", "VIDEO" if self.status["video"] else ""
 
     def _draw_scene(self, width, height):
-        """Cameras side by side, with the measured arm below."""
+        """Cameras side by side, with the measured arm and the model's name below."""
         mujoco.mjr_rectangle(mujoco.MjrRect(0, 0, width, height), .063, .125, .176, 1)
         left = width - panel_size(width, height)[0] - 2 * _GAP
         bar = round(BAR_HEIGHT * min(1.5, max(.65, height / 1440))) + 2 * _GAP
@@ -107,6 +107,14 @@ class RealApp(App):
         view_height = min(view_width * 3 // 4, (height - bar) * 3 // 5)
         below = height - bar - view_height - 2 * _GAP
         self._draw_model(mujoco.MjrRect(_GAP, bar, left - _GAP, below))
+        self._draw_sign("MODEL", self.model_name, 2 * _GAP, view_height + 3 * _GAP, height)
+        if self.status and self.status["filtered"]["actions"]:
+            scale, filtered = min(1.5, max(.65, height / 1440)), self.status["filtered"]
+            self._draw("filtered", (filtered, scale), 2 * _GAP, view_height + 4 * _GAP + round(41 * scale),
+                       lambda: draw_filtered(filtered, scale))
+        if self.status and self.status["gripper_locked"]:
+            self._draw_sign("GRIPPER LOCKED", "Free it, then switch its power off and on", 2 * _GAP,
+                            height - bar - 5 * _GAP, height, alarm=True)
         for i, (name, image) in enumerate(self.views.items()):
             self._draw(name, (image, self.camera_error, view_width, view_height), _GAP + i * (view_width + _GAP), _GAP,
                        lambda: draw_camera(name.upper(), image, view_width, view_height, self.camera_error))

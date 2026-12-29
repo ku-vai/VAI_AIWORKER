@@ -83,7 +83,7 @@ def prediction_record(prediction, obs):
 
 def prediction_text(prediction, obs, elapsed_ms):
     delta = 1000 * (prediction.targets[-1][0] - obs.pose[0])
-    return f"pi05_droid {prediction.actions.shape} {elapsed_ms:.0f} ms | target Δxyz (mm) {delta.round(1)}"
+    return f"actions {prediction.actions.shape} {elapsed_ms:.0f} ms | target Δxyz (mm) {delta.round(1)}"
 
 
 def run_policy(robot, infer, prompt, *, yaw_deg, chunks, horizon, fingertip_offset_m=0., recorder=None, window=None):

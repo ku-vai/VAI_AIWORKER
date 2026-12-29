@@ -11,14 +11,18 @@ import unittest
 from unittest.mock import patch
 
 import av
+import mujoco
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-from vai_robotics.pi05_droid.ur5e.real_session import Limits, RealSession
+from vai_robotics.pi05_droid.ur5e.fingertips import Fingertips
+from vai_robotics.pi05_droid.ur5e.real_session import Filtered, Limits, RealSession
 from vai_robotics.pi05_droid.ur5e import real_session
 from vai_robotics.pi05_droid.ur5e.recording import RealRecorder
 from vai_robotics.ur5e.real import RealUR5e
-from vai_robotics.ur5e.rg2_visual import fingertip_rise_mm
-from .fake_robot import START, FakeArm, FakeCameras, FakeGripper, FakeRTDE
+from vai_robotics.pi05_droid.ur5e.scene import build_model
+from vai_robotics.ur5e.rg2_visual import fingertip_rise_mm, rg2_angle
+from .fake_robot import START, TOOL, FakeArm, FakeCameras, FakeGripper, FakeRTDE
 
 
 class FakeWindow:
@@ -150,8 +154,96 @@ class RealSessionTest(unittest.TestCase):
         self.open(limits=Limits(low, .25), chunks=2, horizon=8)
         self.start()
         self.assert_stopped("Finished.")
+        # The hand tilts during the run, so the fingertips are compared instead of the TCP.
+        heights = np.array([xyz[2] + Fingertips().rise_m(rotation, TOOL, 0.) for _, xyz, rotation in self.arm.commands[::10]])
+        self.assertAlmostEqual(heights.min(), low, delta=1e-6)
+
+    def test_lowest_height_for_any_width_holds_with_an_open_gripper(self):
+        low = FakeArm().pose()[0][2] - .01
+        self.joint_velocity = .6
+        self.open(limits=Limits(low - .1, .25, low), chunks=4, horizon=8)
+        self.start()
+        self.assert_stopped("Finished.")
         heights = np.array([xyz[2] for _, xyz, _ in self.arm.commands])
-        self.assertGreaterEqual(heights.min(), low - 1e-9)
+        self.assertAlmostEqual(heights.min(), low, delta=1e-6)
+
+    def test_height_of_open_and_tilted_fingertips(self):
+        """Compare with the vertices of the whole gripper, posed by MuJoCo."""
+        model = build_model(objects=False)
+        data, fingertips = mujoco.MjData(model), Fingertips()
+        meshes = [(geom, model.mesh_vert[(start := model.mesh_vertadr[mesh]):start + model.mesh_vertnum[mesh]])
+                  for geom, mesh in enumerate(model.geom_dataid) if mesh >= 0 and "finger" in model.body(model.geom_bodyid[geom]).name]
+
+        def above_tcp(joints, width):
+            data.qpos[:6], data.qpos[6:12] = joints, rg2_angle(width)
+            mujoco.mj_kinematics(model, data)
+            flange = Rotation.from_matrix(data.site("attachment_site").xmat.reshape(3, 3))
+            lowest = min((data.geom_xpos[geom] + points @ data.geom_xmat[geom].reshape(3, 3).T)[:, 2].min() for geom, points in meshes)
+            return flange, lowest - (data.site("attachment_site").xpos + flange.apply(TOOL))[2]
+
+        _, closed = above_tcp(START, 0.)
+        for tilt in ([0, 0, 0, 0, 0, 0], [0, 0, 0, .6, 0, 0], [0, 0, 0, -.4, .3, .8], [0, 0, 0, 0, -.6, 1.6]):
+            for width in (0., 33., 80., 100.):
+                flange, height = above_tcp(START + tilt, width)
+                self.assertAlmostEqual(fingertips.rise_m(flange, TOOL, width), height - closed, delta=5e-4)
+        for width in (0., 50., 110.):
+            self.assertAlmostEqual(fingertips.rise_m(Rotation.from_euler("x", 180, degrees=True), TOOL, width),
+                                   fingertip_rise_mm(width) / 1000, delta=1e-4)
+
+    def test_neither_the_tool_nor_a_tilted_wrist_passes_the_wall(self):
+        for tilt in (-.4, .4):
+            with self.subTest(tilt=tilt):
+                self.arm.q = START + [0, 0, 0, tilt, 0, 0]
+                session = RealSession(self.arm, self.gripper, self.cameras, self.window, yaw_deg=180., chunks=1,
+                                      horizon=8, limits=Limits(0.))
+                xyz, rotation = self.arm.pose()
+                # Move the wall to every side by turning the pose about the base.
+                for turn in Rotation.from_euler("z", range(0, 360, 45), degrees=True):
+                    session._limits = Limits(0., min_x_m=-.3)
+                    low, _ = session._box(turn * rotation)
+                    flange = low - (turn * rotation).apply(TOOL)
+                    self.assertAlmostEqual(min(low[0], flange[0]), -.3)
+
+    def test_wall_holds_during_a_run(self):
+        pose = self.arm.pose()
+        wall = min(pose[0][0], (pose[0] - pose[1].apply(TOOL))[0]) - .005
+        for velocity in (.6, -.6):
+            self.arm.commands.clear()
+            self.arm.q, self.joint_velocity = START.copy(), velocity
+            session = self.open(limits=Limits(0., min_x_m=wall), chunks=3, horizon=8)
+            self.start()
+            self.assert_stopped("Finished.")
+            far = [min(xyz[0], (xyz - rotation.apply(TOOL))[0]) for _, xyz, rotation in self.arm.commands]
+            self.assertGreaterEqual(min(far), wall - 1e-9)
+            session._closing.set()
+
+    def test_filtered_actions_are_counted_by_their_limit(self):
+        centre, targets = np.array([-.5, 0., .3]), ((-.5, 0., .3), (-.5, 0., .04), (-.62, 0., .03), (-.6, .3, .0495))
+        # Count and largest change for each limit. The third action passes the wall, the floor and the speed.
+        for limits, expected in (
+                (Limits(.05, min_x_m=-.6), dict(height=(2, 20.), wall=(1, 20.), speed=(1, 50.))),
+                (Limits(.05, .2, min_x_m=-.6), dict(height=(0, 0.), wall=(1, 20.), speed=(1, 50.), reach=(3, 100.)))):
+            filtered, box = Filtered(), limits.box(centre, 0., np.zeros(3))
+            for xyz, speed in zip(targets, (1., .5, -1.5, -.2)):
+                filtered.add(limits.cut(np.array(xyz), centre, *box), np.full(7, speed))
+            record = filtered.record()
+            self.assertEqual(record.pop("actions"), 4)
+            self.assertEqual({name: (kind["count"], kind["largest"]) for name, kind in record.items()}, expected)
+            self.assertEqual(record["wall"]["now"], 0.)
+
+    def test_filtered_actions_are_shown_and_start_again_with_each_run(self):
+        self.joint_velocity = .6
+        session = self.open(limits=Limits(0., min_z_m=FakeArm().pose()[0][2] - .01), chunks=3, horizon=8)
+        for _ in range(2):
+            self.start()
+            self.wait(lambda: self.phase == "executing")
+            self.wait(lambda: self.phase == "idle")
+            filtered = self.window.shown[-1][0]["filtered"]
+            self.assertEqual(filtered["actions"], 24)
+            self.assertGreater(filtered["height"]["count"], 0)
+            self.assertLess(filtered["height"]["count"], 25)
+            self.assertEqual((filtered["wall"]["count"], filtered["speed"]["count"]), (0, 0))
+        self.assertEqual(session._filtered.actions, 24)
 
     def test_open_gripper_may_go_lower_and_rises_while_it_closes(self):
         class SlowGripper(FakeGripper):
@@ -165,10 +257,10 @@ class RealSessionTest(unittest.TestCase):
 
         low = FakeArm().pose()[0][2] - .001
         self.gripper, self.joint_velocity = SlowGripper(), .6
-        fingertips, command = [], self.arm.command
+        fingertips, command, shape = [], self.arm.command, Fingertips()
 
         def record(xyz, rotation):
-            fingertips.append((xyz[2] + fingertip_rise_mm(self.gripper.width_mm) / 1000 - low, xyz[2] - low))
+            fingertips.append((xyz[2] + shape.rise_m(rotation, TOOL, self.gripper.width_mm) - low, xyz[2] - low))
             command(xyz, rotation)
 
         self.arm.command = record
@@ -179,9 +271,25 @@ class RealSessionTest(unittest.TestCase):
         above_table, height = np.array(fingertips).T
         self.assertLess(height.min(), -.03)
         self.assertGreater(above_table.min(), -1e-9)
-        self.assertAlmostEqual(height[-1], 0., delta=1e-4)
+        self.assertAlmostEqual(above_table[-1], 0., delta=1e-4)
         self.assertEqual(self.gripper.width_mm, 0.)
         self.assertLess(np.abs(np.diff(height)).max(), .015)
+
+    def test_locked_gripper_stops_the_run_and_prevents_the_next(self):
+        self.open(chunks=50, use_gripper=True)
+        self.start()
+        self.gripper.locked = True
+        self.assert_stopped("locked by its safety switch")
+        self.assertTrue(self.window.shown[-1][0]["gripper_locked"])
+        sent = len(self.arm.commands)
+        self.window.requests.append(dict(run="reach"))
+        self.wait(lambda: self.note.startswith("Cannot start."))
+        self.assertEqual(len(self.arm.commands), sent)
+        self.window.requests.append(dict(reset=True))  # RESET moves the arm away and stays possible.
+        self.wait(lambda: self.note == "At the reset pose.")
+        self.gripper.locked = False
+        self.start()
+        self.wait(lambda: len(self.arm.commands) > sent)
 
     def test_stop_during_inference_discards_its_result(self):
         self.delay = .4
@@ -227,6 +335,7 @@ class RealSessionTest(unittest.TestCase):
         run, = root.iterdir()
         info = json.loads((run / "run.json").read_text())
         self.assertEqual((info["task"], info["predictions"], info["result"], info["yaw_deg"]), ("reach", 2, "Finished.", 180.))
+        self.assertEqual((info["filtered"]["actions"], info["filtered"]["height"]["count"]), (6, 0))
         records = [json.loads(line) for line in (run / "trajectory.jsonl").read_text().splitlines()]
         self.assertEqual([record["index"] for record in records], [1, 2])
         self.assertTrue(all((run / record["observation_image"]).is_file() for record in records))

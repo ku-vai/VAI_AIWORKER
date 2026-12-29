@@ -92,6 +92,12 @@ class RG2:
             return self._width, self._width if target is None else target
 
     @property
+    def locked(self):
+        """A pressed safety switch stops the RG2 until its power is switched off and on."""
+        with self._lock:
+            return self._safety and time.monotonic() - self._feedback_at < self.FEEDBACK_TIMEOUT
+
+    @property
     def status(self):
         with self._lock:
             if self._width is not None and time.monotonic() - self._feedback_at >= self.FEEDBACK_TIMEOUT:

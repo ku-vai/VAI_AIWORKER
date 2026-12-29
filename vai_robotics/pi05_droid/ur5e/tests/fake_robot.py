@@ -169,6 +169,7 @@ class FakeRTDE:
 class FakeGripper:
     status = "RG2"
     width_mm = 110.
+    locked = False
 
     def __init__(self):
         self.driven, self.stops = [], 0

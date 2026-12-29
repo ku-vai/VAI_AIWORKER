@@ -180,6 +180,15 @@ class RG2Test(unittest.TestCase):
             self.gripper._poll()
         self.client.write_registers.assert_not_called()
 
+    def test_a_triggered_safety_switch_is_reported_as_locked(self):
+        self.assertFalse(self.gripper.locked)
+        self.feedback.registers = [948, 0x68]  # as read from the RG2 after an object pressed both switches
+        self.gripper._poll()
+        self.assertTrue(self.gripper.locked)
+        self.feedback.registers = [948, 0]
+        self.gripper._poll()
+        self.assertFalse(self.gripper.locked)
+
     def test_never_preempts_external_motion_or_replays_canceled_close(self):
         self.feedback.registers = [560, 1]
         self.press()

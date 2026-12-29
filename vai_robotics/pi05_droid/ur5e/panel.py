@@ -15,6 +15,7 @@ PANEL_SIZE = 424, 1190
 BAR_HEIGHT = 116
 _DARK, _FIELD, _LIGHT, _MUTED = "#10202d", "#0a151e", "#f1f7fb", "#a9bfd3"
 _ACCENT, _STOP, _SELECTION, _HINT = "#68e4c7", "#d9584f", "#28566a", "#5d7387"
+_WARNING = "#ffb84d"
 
 
 @lru_cache(maxsize=8)
@@ -74,6 +75,39 @@ def draw_camera(name, image, width, height, error=""):
     for i, row in enumerate(textwrap.wrap(error if image is None else "", width=max(20, round(1.6 * width / size)))[:5]):
         draw.text((size / 2, (2.6 + 1.4 * i) * size), row, font=_font(size, not row.isascii()), fill=_MUTED)
     return np.asarray(view)
+
+
+def draw_sign(title, text, scale, *, alarm=False):
+    """Draw a short text with a title, for example the name of the policy's model."""
+    size, title = round(24 * scale), f"{title}   "
+    font = _font(size)
+    start = font.getlength(title) + size / 2
+    sign = Image.new("RGB", (round(start + font.getlength(text) + size / 2), round(1.7 * size)),
+                     _STOP if alarm else _DARK)
+    draw = ImageDraw.Draw(sign)
+    draw.text((size / 2, .85 * size), title, anchor="lm", font=font, fill=_LIGHT if alarm else _MUTED)
+    draw.text((start, .85 * size), text, anchor="lm", font=font, fill=_LIGHT if alarm else _ACCENT)
+    return np.asarray(sign)
+
+
+def draw_filtered(filtered, scale):
+    """Draw how many actions of the run each limit changed. A limit that changes the current one is highlighted."""
+    size = round(20 * scale)
+    font, height = _font(size), 1.6 * size
+    columns = [size * x for x in (.6, 6.6, 9.9, 13.2, 20.)]
+    total, kinds = filtered["actions"], [(k, v) for k, v in filtered.items() if k != "actions"]
+    rows = [(("FILTERED", f"{total} actions", "", "", ""), _MUTED)]
+    for name, kind in kinds:
+        amount = lambda value: f"{value:.0f} {kind['unit']}"
+        cells = (name.capitalize(), str(kind["count"]), f"{kind['count'] / max(1, total):.0%}",
+                 f"max {amount(kind['largest'])}", f"now {amount(kind['now'])}" if kind["now"] else "")
+        rows.append((cells, _WARNING if kind["now"] else _LIGHT if kind["count"] else _MUTED))
+    sign = Image.new("RGB", (round(26.8 * size), round(height * len(rows) + .4 * size)), _DARK)
+    draw = ImageDraw.Draw(sign)
+    for i, (cells, colour) in enumerate(rows):
+        for x, cell in zip(columns, cells):
+            draw.text((x, .2 * size + (i + .5) * height), cell, anchor="lm", font=font, fill=colour)
+    return np.asarray(sign)
 
 
 def draw_task_bar(line, status, buttons, width, scale, *, editable=True):

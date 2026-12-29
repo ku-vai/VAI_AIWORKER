@@ -17,10 +17,11 @@ from scipy.spatial.transform import Rotation
 
 from vai_robotics.ur5e.controllers import HZ, MAX_TICK_INTERVAL
 from vai_robotics.ur5e.initial_pose import InitialPoseReturn
-from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, fingertip_rise_mm, rg2_angle
+from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, rg2_angle
 
 from .. import DROID_HZ
 from ..policy import infer_actions, prepare_inputs
+from .fingertips import Fingertips
 from .kinematics import PANDA_RESET
 from .policy import DroidPolicy, Observation
 from .runner import image_pair, input_panel, prediction_record, prediction_text
@@ -32,6 +33,8 @@ _CAMERA_REOPEN_S = 2.     # without images while the arm is idle, before the cam
 _INFERENCE_TIMEOUT_S = 3.
 _GRIPPER_START_S = 1.      # Taking control of the arm can hold up the gripper's readings for a moment.
 _FEED_HZ = 15
+_LOCKED = "The gripper is locked by its safety switch. Free it, then switch its power off and on."
+_CUT_MM = 1.              # Smaller changes to a target are not counted as filtered.
 _CLOSING_LEAD_MM = 10.    # The arm rises for a gripper this much further closed, since it follows with a delay.
 _IDLE = "idle"
 _RUN_PHASES = "observing", "predicting", "executing"
@@ -41,23 +44,62 @@ _RUN_PHASES = "observing", "predicting", "executing"
 class Limits:
     """Where the policy may move the tool. The arm's own safety limits still apply."""
 
-    min_z_closed_m: float    # lowest TCP height in the UR base frame with the gripper closed
+    min_z_closed_m: float    # lowest TCP height in the UR base frame with the gripper closed and pointing down
     reach_m: float = np.inf  # largest distance from the reset pose along each base axis
+    min_z_m: float = -np.inf  # lowest TCP height for any width and tilt, which keeps the gripper's body off objects
+    min_x_m: float = -np.inf  # wall in front of the robot, for the TCP and for the flange
 
-    def lowest_z(self, width_mm):
-        """An open gripper may go lower, by as much as its fingertips are higher."""
-        return self.min_z_closed_m - fingertip_rise_mm(width_mm) / 1000
+    def lowest_z(self, rise_m=0.):
+        """The TCP may go lower by as much as an open or tilted gripper has its fingertips higher, down to `min_z_m`."""
+        return max(self.min_z_m, self.min_z_closed_m - rise_m)
 
-    def box(self, centre, width_mm):
+    def box(self, centre, rise_m, tool):
+        """Return the lowest and highest TCP position. `tool` leads from the flange to the TCP in the base frame."""
         low, high = centre - self.reach_m, centre + self.reach_m
-        low[2] = max(low[2], self.lowest_z(width_mm))
+        low[0] = max(low[0], self.min_x_m + max(0., tool[0]))  # A tilted hand can have its wrist nearer to the wall.
+        low[2] = max(low[2], self.lowest_z(rise_m))
         return low, high
+
+    def cut(self, xyz, centre, low, high):
+        """Return by how many mm the box from `box` moves a target, for each limit."""
+        change = 1000 * np.abs(np.clip(xyz, low, high) - xyz)
+        floor, wall = low[2] > centre[2] - self.reach_m, low[0] > centre[0] - self.reach_m
+        cut = dict(height=change[2] if floor and xyz[2] < low[2] else 0., wall=change[0] if wall and xyz[0] < low[0] else 0.)
+        if np.isfinite(self.reach_m):
+            change[2] -= cut["height"]
+            change[0] -= cut["wall"]
+            cut["reach"] = change.max()
+        return cut
+
+
+class Filtered:
+    """Count the actions of a run that were not executed as predicted, by what changed them."""
+
+    def __init__(self):
+        self.actions, self._kinds = 0, {}
+
+    def add(self, cut_mm, velocity):
+        """Add one action with the result of `Limits.cut` and its predicted joint velocities."""
+        self.actions += 1
+        excess = float(np.abs(velocity).max()) - 1.  # The conversion clips them to [-1, 1], as OpenPI does.
+        for name, unit, now, least in (*((name, "mm", float(mm), _CUT_MM) for name, mm in cut_mm.items()),
+                                       ("speed", "%", 100 * excess, .5)):
+            kind = self._kinds.setdefault(name, dict(unit=unit, count=0, largest=0., now=0.))
+            kind["now"] = round(now, 1) if now > least else 0.
+            kind["count"] += now > least
+            kind["largest"] = max(kind["largest"], kind["now"])
+
+    def record(self):
+        return dict(actions=self.actions, **{name: dict(kind) for name, kind in self._kinds.items()})
 
 
 class _Trajectory:
     """Play TCP targets at 15 Hz with straight segments between them, starting from the current target."""
 
     def __init__(self, start, prediction, now):
+        self.velocities = prediction.actions[:, :7]
+        self.targets = prediction.targets
+        self.index = None  # the action being played
         poses = [start, *prediction.targets]
         self._xyz = np.array([xyz for xyz, _ in poses])
         self._rotations = [rotation for _, rotation in poses]
@@ -70,6 +112,7 @@ class _Trajectory:
         progress = min((now - self._start) * DROID_HZ, steps)
         index = min(int(progress), steps - 1)
         part = progress - index
+        self.index = index
         first, second = self._rotations[index:index + 2]
         turn = Rotation.from_rotvec(part * (second * first.inv()).as_rotvec())
         xyz = (1 - part) * self._xyz[index] + part * self._xyz[index + 1]
@@ -91,6 +134,7 @@ class RealSession:
         self._ready = False
         self._run = 0  # Results of earlier runs are discarded by this number.
         self._panel = self._status = None
+        self._filtered = Filtered()
         self._camera = None, {}  # when the latest images were requested, and the images
         self._camera_error = ""
         self._heard = time.monotonic()
@@ -107,14 +151,20 @@ class RealSession:
         self.reset_pose = self._tcp(self._home.target)
         self._closed = None
         self._width = gripper.width_mm or 0.  # the last known one
-        if self.reset_pose[0][2] < limits.min_z_closed_m:
+        self._fingertips = Fingertips()
+        if self.reset_pose[0][2] < limits.lowest_z():
             raise ValueError(f"The reset pose is at z = {1000 * self.reset_pose[0][2]:.0f} mm, "
-                             f"below the lowest allowed height of {1000 * limits.min_z_closed_m:.0f} mm.")
+                             f"below the lowest allowed height of {1000 * limits.lowest_z():.0f} mm.")
 
-    def _box(self):
-        """While the gripper closes, its fingertips move down and the lowest height rises with them."""
+    def _box(self, rotation):
+        """Return the limits of the TCP for this orientation of the tool.
+
+        While the gripper closes, its fingertips move down and the lowest height rises with them.
+        """
         width = self._width - (_CLOSING_LEAD_MM if self._closed else 0.)
-        return self._limits.box(self.reset_pose[0], max(0., width))
+        flange = rotation * self._tool[1].inv()
+        rise = self._fingertips.rise_m(flange, self._tool[0], max(0., width))
+        return self._limits.box(self.reset_pose[0], rise, flange.apply(self._tool[0]))
 
     @property
     def tool_length_mm(self):
@@ -244,7 +294,7 @@ class RealSession:
             if self._use_gripper:
                 self._gripper.stop()
             if self._recorder and ran:
-                self._recorder.finish(self._note)
+                self._recorder.finish(self._note, self._filtered.record())
 
     def _tick(self, now):
         if self._read_window(now) or self._closing.is_set():
@@ -253,12 +303,16 @@ class RealSession:
         self._width = self._width if width is None else width
         qpos = np.r_[joints, [rg2_angle(OPEN_WIDTH_MM if width is None else width)] * 6]
         self._status = dict(phase=self._phase if self._ready else "loading", qpos=qpos.tolist(),
-                            xyz_mm=(1000 * pose[0]).tolist(), width_mm=width, reset_from=self._home.source,
+                            xyz_mm=(1000 * pose[0]).tolist(), width_mm=width,
+                            gripper_locked=self._gripper.locked, reset_from=self._home.source,
+                            filtered=self._filtered.record(),
                             video=bool(self._recorder and self._recorder.last_video))
         if self._phase == _IDLE:
             return
         if now - self._heard > _WINDOW_TIMEOUT_S:
             raise RuntimeError("The window does not respond.")
+        if self._phase in _RUN_PHASES:
+            self._check_gripper()
         getattr(self, f"_{self._phase}")(now, pose, joints, width)
 
     def _read_window(self, now):
@@ -295,15 +349,22 @@ class RealSession:
     def _enter(self, phase):
         self._phase, self._since = phase, time.monotonic()
 
+    def _check_gripper(self):
+        # RESET is still allowed, since it moves the arm away from what pressed the switch.
+        if self._use_gripper and self._gripper.locked:
+            raise RuntimeError(_LOCKED)
+
     def _start_run(self, task):
+        self._check_gripper()
         xyz, rotation = self._arm.pose()
         self._closed = None
-        low, high = self._box()
+        low, high = self._box(rotation)
         if np.any(xyz < low - .005) or np.any(xyz > high + .005):
             raise ValueError("The tool is outside the workspace. Press RESET first.")
         self._arm.set_motion_enabled(True)
         self._run += 1
         self._task, self._index = task, 0
+        self._filtered = Filtered()
         self._panel, self._target = None, (xyz, rotation)
         self._moved = None
         print(f"START: {task}")
@@ -317,7 +378,7 @@ class RealSession:
             raise RuntimeError(f"The control loop was held up for {1000 * (now - self._moved):.0f} ms.")
         self._moved = now
         xyz, rotation = self._target
-        self._target = np.clip(xyz, *self._box()), rotation
+        self._target = np.clip(xyz, *self._box(rotation)), rotation
         self._arm.command(*self._target)
         if self._use_gripper and self._closed is not None:
             self._gripper.drive(self._closed)
@@ -354,7 +415,12 @@ class RealSession:
     def _executing(self, now, pose, joints, width):
         if now - self._camera[0] > _CAMERA_TIMEOUT_S:
             raise RuntimeError(f"No new camera images. {self._camera_error}")
+        previous = self._trajectory.index
         self._target, self._closed, done = self._trajectory.sample(now)
+        for index in range(0 if previous is None else previous + 1, self._trajectory.index + 1):
+            xyz, rotation = self._trajectory.targets[index]
+            cut = self._limits.cut(xyz, self.reset_pose[0], *self._box(rotation))
+            self._filtered.add(cut, self._trajectory.velocities[index])
         self._move(now)
         if done and self._index < self._chunks:
             self._enter("observing")
@@ -364,7 +430,8 @@ class RealSession:
     def _start_reset(self):
         joints = self._arm.joints()
         # The path may leave a low pose upwards, but not dip below the allowed height.
-        floor = min(self._limits.lowest_z(self._width), self._tcp(joints)[0][2]) - .002
+        rise = self._fingertips.rise_m(self._flange(joints)[1], self._tool[0], self._width)
+        floor = min(self._limits.lowest_z(rise), self._tcp(joints)[0][2]) - .002
         steps = 2 + int(np.abs(self._home.target - joints).max() / np.deg2rad(1))
         if min(self._tcp(q)[0][2] for q in np.linspace(joints, self._home.target, steps)) < floor:
             raise ValueError("The way to the reset pose is too low. Raise the arm with the pendant first.")

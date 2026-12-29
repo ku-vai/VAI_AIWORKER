@@ -89,8 +89,9 @@ class RealRecorder:
     def prediction(self, index, record, png):
         self._queue.put((self._prediction, time.monotonic(), index, record, png))
 
-    def finish(self, note):
-        self._queue.put((self._finish, time.monotonic(), note))
+    def finish(self, note, filtered=None):
+        """End the run. `filtered` counts the actions that the limits changed."""
+        self._queue.put((self._finish, time.monotonic(), note, filtered))
 
     def _write(self):
         self._files = None
@@ -168,8 +169,10 @@ class RealRecorder:
         print(json.dumps(dict(seconds=round(now - self._began, 3), index=index, observation_image=name, **record),
                          allow_nan=False), file=self._predictions, flush=True)
 
-    def _finish(self, now, note):
+    def _finish(self, now, note, filtered=None):
         self._info.update(seconds=round(now - self._began, 1), predictions=self._index, result=note)
+        if filtered:
+            self._info["filtered"] = filtered
         self._save_info()
         self._close()
         self.last_video = self._path / "video.mp4"

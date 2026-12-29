@@ -37,7 +37,8 @@ def _images(root, episode, camera, indices, fps):
 
 
 def _transitions(root, episode, start_joints_deg, **settings):
-    """Return the converted episode and the height of every recorded frame as a TCP height with the gripper closed."""
+    """Return the converted episode and two heights in mm of every recorded frame: that of the TCP, and the one
+    at which the TCP of a closed gripper would have its fingertips at the same place."""
     import pyarrow.parquet as pq
 
     columns = ["frame_index", "control.elapsed_s", "observation.eef_pose", "observation.state", "action"]
@@ -48,8 +49,8 @@ def _transitions(root, episode, start_joints_deg, **settings):
     elapsed, pose, state, action = (np.asarray(frames[key].to_pylist()) for key in columns[1:])
     if start_joints_deg is not None:
         check_start(state[0, :6], start_joints_deg)
-    return convert_recording(elapsed.reshape(-1), pose, state, action, response=FRANKA_RESPONSE, **settings), (
-        1000 * pose[:, 2] + [fingertip_rise_mm(width) for width in state[:, -1]])
+    return convert_recording(elapsed.reshape(-1), pose, state, action, response=FRANKA_RESPONSE, **settings), \
+        1000 * pose[:, 2], 1000 * pose[:, 2] + [fingertip_rise_mm(width) for width in state[:, -1]]
 
 
 def _read_source(source, cameras):
@@ -74,12 +75,13 @@ def _read_source(source, cameras):
     return info["fps"], episodes
 
 
-def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints_deg=None, min_z_closed_mm=None,
-                   front="front", wrist="wrist", skip=()):
+def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints_deg=None,
+                   min_z_mm=-np.inf, min_z_closed_mm=-np.inf, front="front", wrist="wrist", skip=()):
     """Write a new local dataset, returning the numbers of episodes and 15 Hz transitions.
 
     Every episode must begin at `start_joints_deg`, because the virtual Panda is placed relative to the start.
-    Steps below `min_z_closed_mm` for the gripper's width, which the policy cannot reach, are only counted.
+    Steps below `min_z_mm`, or below `min_z_closed_mm` for the gripper's width, are only counted. The policy cannot
+    reach them.
     The settings are saved with it, since the rows alone do not reveal what they were made with.
     """
     source = Path(source).expanduser().resolve(strict=True)
@@ -100,7 +102,7 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints
         try:
             if len(episode["tasks"]) != 1 or not episode["tasks"][0].strip():
                 raise ValueError("Each UR5e demonstration needs exactly one task.")
-            batch, height = _transitions(source, episode, start_joints_deg, yaw_deg=yaw_deg,
+            batch, height, as_closed = _transitions(source, episode, start_joints_deg, yaw_deg=yaw_deg,
                                          fingertip_offset_m=fingertip_offset_mm / 1000)
             kept = moving_range(batch.path, batch.actions[:, 7])
             indices = batch.source_indices[kept]
@@ -113,12 +115,11 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints
         report.append(dict(source_episode=index, task=episode["tasks"][0], steps=len(indices),
                            idle_steps_removed=len(batch.actions) - len(indices),
                            clipped_steps=int(batch.clipped[kept].sum()),
-                           lowest_as_closed_mm=round(float(height[indices].min()), 1)))
-        if min_z_closed_mm is not None:
-            report[-1]["steps_too_low"] = int((height[indices] < min_z_closed_mm).sum())
+                           lowest_tcp_mm=round(float(height[indices].min()), 1),
+                           lowest_as_closed_mm=round(float(as_closed[indices].min()), 1),
+                           steps_too_low=int(((height < min_z_mm) | (as_closed < min_z_closed_mm))[indices].sum())))
         print("Episode {source_episode}: {steps} steps, {idle_steps_removed} idle removed, "
-              "{clipped_steps} too fast, {low} too low | {task}".format(
-                  low=report[-1].get("steps_too_low", 0), **report[-1]), flush=True)
+              "{clipped_steps} too fast, {steps_too_low} too low | {task}".format(**report[-1]), flush=True)
     if failed:
         raise ValueError("\n".join([*failed.values(), "Nothing was saved. To leave these episodes out, add "
                                     f"--skip-episodes {' '.join(map(str, sorted({*skip, *failed})))}"]))
@@ -130,7 +131,9 @@ def export_dataset(source, output, *, yaw_deg, fingertip_offset_mm, start_joints
                                            batch.actions[kept], *views, strict=True)
 
     settings = dict(source=f"{source.parent.name}/{source.name}", yaw_deg=yaw_deg, fingertip_offset_mm=fingertip_offset_mm,
-                    start_joints_deg=start_joints_deg, min_z_closed_mm=min_z_closed_mm,
+                    start_joints_deg=start_joints_deg,
+                    **{name: value for name, value in (('min_z_mm', min_z_mm), ('min_z_closed_mm', min_z_closed_mm))
+                       if np.isfinite(value)},
                     franka_response=list(FRANKA_RESPONSE), front=front, wrist=wrist, open_width_mm=OPEN_WIDTH_MM,
                     skipped=sorted(skip), episodes=report)
     return write_dataset(output, convert(), settings)

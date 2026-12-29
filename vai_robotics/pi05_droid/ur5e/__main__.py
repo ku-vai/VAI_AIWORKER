@@ -87,7 +87,7 @@ def _convert(args):
     offset = experiment.fingertip_offset_mm if args.fingertip_offset_mm is None else args.fingertip_offset_mm
     episodes, frames = export_dataset(args.source, args.output, yaw_deg=YAW_DEG, fingertip_offset_mm=offset,
                                       start_joints_deg=args.start_joints_deg or experiment.initial_joints_deg,
-                                      min_z_closed_mm=experiment.min_z_closed_mm,
+                                      min_z_mm=experiment.min_z_mm, min_z_closed_mm=experiment.min_z_closed_mm,
                                       front=args.front, wrist=args.wrist, skip=args.skip_episodes)
     print(f"Saved {episodes} episodes and {frames} DROID frames at {DROID_HZ} Hz to {args.output}")
 
@@ -134,13 +134,15 @@ def _run_real(args):
     from .recording import RealRecorder
 
     experiment = Experiment.load()
-    limits = Limits(experiment.min_z_closed_mm / 1000, experiment.reach_mm / 1000)
+    limits = Limits(experiment.min_z_closed_mm / 1000, experiment.reach_mm / 1000, experiment.min_z_mm / 1000,
+                    experiment.min_x_mm / 1000)
     with ExitStack() as resources:
         model, load = _find_policy(args, resources, fingertip_offset_mm=experiment.fingertip_offset_mm)
         arm, gripper, cameras = resources.enter_context(connect(
             args.robot_ip, args.gripper_ip, force_n=experiment.gripper_force_n, open_width_mm=OPEN_WIDTH_MM,
             max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), **_cameras(args, experiment)))
-        window = resources.enter_context(open_window(args.prompt, interactive=True, module="real_window_app"))
+        window = resources.enter_context(open_window(
+            args.prompt, interactive=True, model_name=model.name, module="real_window_app"))
         settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed,
                     "model": model.record()} | experiment.record()
         print("Settings", settings | {"model": model.name})
@@ -159,16 +161,17 @@ def _run_real(args):
 def _run_policy(args):
     options = dict(yaw_deg=YAW_DEG, chunks=args.chunks, horizon=args.horizon)
     with ExitStack() as resources:
-        window = None
-        if args.mode == "sim" and (args.viewer or args.interactive):
-            window = resources.enter_context(open_window(args.prompt, interactive=args.interactive))
         os.environ.setdefault("MUJOCO_GL", "osmesa")  # before MuJoCo is imported
         from .simulation import Simulation
 
         experiment = Experiment.load() if args.mode == "shadow" else None
         # The simulation always moves the tool about the flange.
         robot = {"fingertip_offset_mm": experiment.fingertip_offset_mm} if experiment else {}
-        _, load = _find_policy(args, resources, **robot)
+        model, load = _find_policy(args, resources, **robot)
+        window = None
+        if args.mode == "sim" and (args.viewer or args.interactive):
+            window = resources.enter_context(
+                open_window(args.prompt, interactive=args.interactive, model_name=model.name))
         infer = load()
         if args.mode == "sim":
             robot = SimRobot(resources.enter_context(Simulation()))

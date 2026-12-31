@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image
 
 from .. import DROID_HZ
+from .kinematics import Control
 from .policy import DroidPolicy, Observation
 from .recording import RunRecorder
 
@@ -86,11 +87,12 @@ def prediction_text(prediction, obs, elapsed_ms):
     return f"actions {prediction.actions.shape} {elapsed_ms:.0f} ms | target Δxyz (mm) {delta.round(1)}"
 
 
-def run_policy(robot, infer, prompt, *, yaw_deg, chunks, horizon, fingertip_offset_m=0., recorder=None, window=None):
+def run_policy(robot, infer, prompt, *, yaw_deg, chunks, horizon, fingertip_offset_m=0., control=Control(),
+               recorder=None, window=None):
     """Observe, predict and simulate `chunks` times. Return False if the window stopped the run."""
     obs = robot.read()
     policy = DroidPolicy(infer, obs.pose, prompt, yaw_deg=yaw_deg, horizon=horizon,
-                         fingertip_offset_m=fingertip_offset_m)
+                         fingertip_offset_m=fingertip_offset_m, control=control)
     for index in range(1, chunks + 1):
         if index > 1:
             obs = robot.read()

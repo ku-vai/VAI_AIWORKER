@@ -80,7 +80,21 @@ def _check_machine():
         raise ValueError(f"{disk:.0f} GB of disk are free, a merged model needs {_FREE_DISK_GB} GB.")
 
 
-def merge(finetuned, name, alphas):
+def merged_control(base, trained, follow):
+    """Return how the arm follows the merged model: like the "trained" model or like its "base".
+
+    Joint position models can differ here. The public one learned commands, which are ahead of the arm, ours learned
+    the poses it reached. Averaged weights are in between.
+    """
+    control, original = trained.info.get("control"), base.info.get("control")
+    if (control or {}).get("positions", False) != base.positions:
+        raise ValueError("One model uses joint positions and the other velocities, so their weights do not match.")
+    if follow == "base" and control:
+        control = dict(control, response=original["response"])
+    return control
+
+
+def merge(finetuned, name, alphas, follow="trained"):
     """Save the merged model to checkpoints/pi05_droid/<name>. The base is the one recorded by the training."""
     model = find_training(finetuned)
     if alphas.keys() != set(PARTS) or not all(0 <= alpha <= 1 for alpha in alphas.values()):
@@ -92,6 +106,7 @@ def merge(finetuned, name, alphas):
     stats = "assets/droid/norm_stats.json"
     if json.loads((base.path / stats).read_text()) != json.loads((model.path / stats).read_text()):
         raise ValueError("The two models use different normalization statistics, so their weights do not match.")
+    control = merged_control(base, model, follow)
     output = MODELS / name
     if output.exists():
         raise ValueError(f"{output} already exists. Choose another name.")
@@ -105,6 +120,8 @@ def merge(finetuned, name, alphas):
         write_params(staged / "params", merged)
         shutil.copytree(model.path / "assets", staged / "assets")
         info = dict(model.info, name=name, kind="merged", alphas=alphas, finetuned=str(model.path))
+        if control:
+            info.update(control=control, follow=follow)
         (staged / INFO_FILE).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         staged.rename(output)
     finally:

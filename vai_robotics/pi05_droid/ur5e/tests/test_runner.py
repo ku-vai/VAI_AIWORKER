@@ -153,7 +153,7 @@ class RunnerTest(unittest.TestCase):
             grip.width_mm = obs.width_mm
             cameras.return_value.__enter__.return_value.snapshot.return_value = obs.images
             infer = server.return_value.__enter__.return_value
-            infer.return_value = actions()
+            infer.return_value, infer.model = actions(), {"name": "pi05_droid"}
             options = ["--robot-ip", "robot", "--gripper-ip", "gripper"]
             cli.run(cli.parse_args(["check", *options]))
             server.assert_not_called()
@@ -173,7 +173,7 @@ class RunnerTest(unittest.TestCase):
         infer = Mock(return_value=actions(), model={"name": "pi05_droid"})
 
         @contextmanager
-        def server(port):
+        def server(port, policies):
             yield infer
 
         with TemporaryDirectory() as directory, patch.object(cli, "connect_policy", server), \

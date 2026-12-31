@@ -10,7 +10,7 @@ from vai_robotics.ur5e.controllers import MAX_TICK_INTERVAL
 from vai_robotics.ur5e.rg2 import RG2
 from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
 from .. import DROID_HZ
-from .kinematics import PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _along_tool, _forward, _pose
+from .kinematics import PANDA_HIGH, PANDA_LOW, PANDA_RESET, RAD_PER_ACTION, PandaFrame, _along_tool, _pose
 
 
 def _closure(width_mm):
@@ -34,25 +34,39 @@ def _actions(joints, target_width_mm, response=(1., 0.)):
 
 
 class UR5eToPanda(PandaFrame):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last = PANDA_RESET
+        self._last_pose = None
+
     def joint_position(self, pose):
         """Use the same deterministic IK branch for policy queries and recorded observations."""
         xyz, orientation = _pose(pose)
         target = self._base.inv().apply(xyz - self._offset)
         rotation = self._base.inv() * orientation * self._tool.inv()
 
-        def residual(q):
-            point, hand = _forward(q)
-            # A weak prior resolves the redundant seventh axis relative to reset.
-            return np.concatenate([point - target, (hand * rotation.inv()).as_rotvec(), 1e-3 * (q - PANDA_RESET)])
+        # Following the last solution needs these values, since they decide where the seventh axis ends up.
+        # They are those of the training data, https://github.com/JiyunJang-24/PolaRIS-ILIAD, real_xemb.
+        near, turn_weight = (self._last, .2) if self._control.continuous else (PANDA_RESET, 1.)
 
-        # The prior is so weak that the search slows down before it settles. Stopping early makes the joints jump.
-        result = least_squares(residual, PANDA_RESET, bounds=(PANDA_LOW, PANDA_HIGH), max_nfev=500,
-                               ftol=1e-13, xtol=1e-10, gtol=1e-13)
+        def residual(q):
+            point, hand = self._forward(q)
+            # A weak prior resolves the redundant seventh axis.
+            return np.concatenate([point - target, turn_weight * (hand * rotation.inv()).as_rotvec(), 1e-3 * (q - near)])
+
+        if self._control.continuous:
+            seed = np.clip(near, PANDA_LOW + 1e-6, PANDA_HIGH - 1e-6)
+            result = least_squares(residual, seed, bounds=(PANDA_LOW, PANDA_HIGH), ftol=1e-10, xtol=1e-10)
+        else:
+            # The prior is so weak that the search slows down before it settles. Stopping early makes the joints jump.
+            result = least_squares(residual, near, bounds=(PANDA_LOW, PANDA_HIGH), max_nfev=500,
+                                   ftol=1e-13, xtol=1e-10, gtol=1e-13)
         distance = np.linalg.norm(result.fun[:3])
-        angle = np.linalg.norm(result.fun[3:6])
+        angle = np.linalg.norm(result.fun[3:6]) / turn_weight
         if distance > .0005 or angle > .002:
             raise ValueError(f"Virtual Panda IK cannot reach measured TCP "
                              f"(error {distance * 1000:.2f} mm, {np.rad2deg(angle):.2f} deg)")
+        self._last = result.x
         return result.x
 
     def state(self, pose, width_mm):
@@ -60,7 +74,22 @@ class UR5eToPanda(PandaFrame):
         closure = _closure(width_mm)
         if closure.ndim:
             raise ValueError("Expected one measured RG2 width")
+        if self._control.continuous:
+            self._follow(pose)
         return np.r_[self.joint_position(pose), closure].astype(np.float32)
+
+    def _follow(self, pose):
+        """Pass through poses between the last observation and this one.
+
+        The seventh axis depends on the path. The training data has every step of it, a run only every eighth.
+        """
+        xyz, rotation = _pose(pose)
+        if self._last_pose is not None:
+            start, turn = self._last_pose
+            turns = Slerp([0, 1], Rotation.concatenate([turn, rotation]))
+            for part in (.25, .5, .75):
+                self.joint_position((start + part * (xyz - start), turns(part)))
+        self._last_pose = xyz.copy(), rotation
 
     def action(self, pose, next_pose, target_width_mm):
         """Encode one 1/15 s TCP transition and the contemporaneous RG2 command."""

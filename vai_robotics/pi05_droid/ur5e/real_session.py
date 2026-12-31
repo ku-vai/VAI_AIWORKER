@@ -22,7 +22,7 @@ from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM, rg2_angle
 from .. import DROID_HZ
 from ..policy import infer_actions, prepare_inputs
 from .fingertips import Fingertips
-from .kinematics import PANDA_RESET
+from .kinematics import Control, PANDA_RESET
 from .policy import DroidPolicy, Observation
 from .runner import image_pair, input_panel, prediction_record, prediction_text
 
@@ -78,10 +78,10 @@ class Filtered:
     def __init__(self):
         self.actions, self._kinds = 0, {}
 
-    def add(self, cut_mm, velocity):
-        """Add one action with the result of `Limits.cut` and its predicted joint velocities."""
+    def add(self, cut_mm, command):
+        """Add one action with the result of `Limits.cut` and its predicted `UR5eTargets.commands`."""
         self.actions += 1
-        excess = float(np.abs(velocity).max()) - 1.  # The conversion clips them to [-1, 1], as OpenPI does.
+        excess = float(np.abs(command).max()) - 1.  # The conversion clips them to [-1, 1], as OpenPI does.
         for name, unit, now, least in (*((name, "mm", float(mm), _CUT_MM) for name, mm in cut_mm.items()),
                                        ("speed", "%", 100 * excess, .5)):
             kind = self._kinds.setdefault(name, dict(unit=unit, count=0, largest=0., now=0.))
@@ -97,7 +97,7 @@ class _Trajectory:
     """Play TCP targets at 15 Hz with straight segments between them, starting from the current target."""
 
     def __init__(self, start, prediction, now):
-        self.velocities = prediction.actions[:, :7]
+        self.commands = prediction.trajectory.commands
         self.targets = prediction.targets
         self.index = None  # the action being played
         poses = [start, *prediction.targets]
@@ -123,11 +123,12 @@ class RealSession:
     """Run the policy while the window allows it. Every fault ends in a stopped, receive-only arm."""
 
     def __init__(self, arm, gripper, cameras, window, *, yaw_deg, chunks, horizon, limits,
-                 fingertip_offset_m=0., use_gripper=False, reset_deg=None, pose_file=None, recorder=None):
+                 fingertip_offset_m=0., use_gripper=False, reset_deg=None, pose_file=None, recorder=None,
+                 control=Control()):
         self._arm, self._gripper, self._cameras, self._window = arm, gripper, cameras, window
         self._yaw_deg, self._chunks, self._horizon = yaw_deg, chunks, horizon
         self._limits, self._use_gripper, self._recorder = limits, use_gripper, recorder
-        self._fingertip_offset_m = fingertip_offset_m
+        self._fingertip_offset_m, self._model_control = fingertip_offset_m, control
         self._closing = Event()
         self._jobs, self._results = Queue(), Queue()
         self._phase, self._note, self._fault = _IDLE, "", ""
@@ -211,7 +212,7 @@ class RealSession:
                 if run != current:
                     # The reset pose stays the reference, wherever the run starts.
                     policy = DroidPolicy(infer, self.reset_pose, task, yaw_deg=self._yaw_deg, horizon=self._horizon,
-                                         fingertip_offset_m=self._fingertip_offset_m)
+                                         fingertip_offset_m=self._fingertip_offset_m, control=self._model_control)
                     current = run
                 prediction, error = policy.predict(obs), None
             except Exception as exc:
@@ -425,7 +426,7 @@ class RealSession:
         for index in range(0 if previous is None else previous + 1, self._trajectory.index + 1):
             xyz, rotation = self._trajectory.targets[index]
             cut = self._limits.cut(xyz, self.reset_pose[0], *self._box(rotation))
-            self._filtered.add(cut, self._trajectory.velocities[index])
+            self._filtered.add(cut, self._trajectory.commands[index])
         self._move(now)
         if done and self._index < self._chunks:
             self._enter("observing")

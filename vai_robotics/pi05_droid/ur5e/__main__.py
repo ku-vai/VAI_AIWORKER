@@ -2,16 +2,17 @@
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import asdict
 import os
 import secrets
 from pathlib import Path
 
 from .. import DROID_HZ, HORIZON
-from ..models import PUBLIC, Model, find_model
+from ..models import JOINT_POSITION, PUBLIC, Model, find_model
 from ..policy import connect_policy
 from .experiment import Experiment
 from .hardware import connect, feedback
-from .kinematics import FRANKA_RESPONSE
+from .kinematics import Control
 from .recording import RunRecorder
 from .rig import YAW_DEG
 from .runner import ShadowRobot, SimRobot, pose_values, run_policy, run_tasks
@@ -43,7 +44,7 @@ def parse_args(argv=None):
                       help="every run is saved to a new directory in here, default %(default)s")
     for runner in (sim, shadow, real):
         runner.add_argument("--prompt", default="Move the gripper above the red block.")
-        runner.add_argument("--model", help="merged model in checkpoints/pi05_droid, default the public one")
+        runner.add_argument("--model", help="pi05_droid_jointpos or a model in checkpoints/pi05_droid, default pi05_droid")
         runner.add_argument("--port", type=int, help="reuse a localhost OpenPI server instead of loading locally")
         runner.add_argument("--seed", type=int, help="seed of the policy's action noise, default a new one per start")
     for runner in (sim, shadow):
@@ -107,7 +108,7 @@ def _check(args):
 def _find_policy(args, resources, **robot):
     """Return the model and a function that loads it, after checking that it was made for this robot setup."""
     if args.port is not None:
-        infer = resources.enter_context(connect_policy(args.port))
+        infer = resources.enter_context(connect_policy(args.port, (PUBLIC, JOINT_POSITION)))
         model = Model(Path(infer.model.get("path", "")), infer.model)
     else:
         model = find_model(args.model or PUBLIC)
@@ -144,7 +145,8 @@ def _run_real(args):
             **_cameras(args, experiment)))
         window = resources.enter_context(open_window(
             args.prompt, interactive=True, model_name=model.name, module="real_window_app"))
-        settings = {"yaw_deg": YAW_DEG, "franka_response": FRANKA_RESPONSE, "seed": args.seed,
+        control = Control.of(model.info)
+        settings = {"yaw_deg": YAW_DEG, "control": asdict(control), "seed": args.seed,
                     "model": model.record()} | experiment.record()
         print("Settings", settings | {"model": model.name})
         recorder = resources.enter_context(RealRecorder(args.record_dir.resolve(), settings))
@@ -152,7 +154,8 @@ def _run_real(args):
             arm, gripper, cameras, window, yaw_deg=YAW_DEG, chunks=experiment.predictions,
             horizon=experiment.steps_per_prediction, limits=limits,
             fingertip_offset_m=experiment.fingertip_offset_mm / 1000, use_gripper=experiment.use_gripper,
-            reset_deg=experiment.initial_joints_deg, recorder=recorder, pose_file=InitialPoseReturn.settings_path(args.robot_ip)))
+            reset_deg=experiment.initial_joints_deg, recorder=recorder, control=control,
+            pose_file=InitialPoseReturn.settings_path(args.robot_ip)))
         print(f"Connected. TCP {session.tool_length_mm:.0f} mm from the flange, fingertips "
               f"{experiment.fingertip_offset_mm:g} mm further, reset pose at (mm) "
               f"{(1000 * session.reset_pose[0]).round()}. The robot moves only after START or RESET.")
@@ -169,6 +172,7 @@ def _run_policy(args):
         # The simulation always moves the tool about the flange.
         robot = {"fingertip_offset_mm": experiment.fingertip_offset_mm} if experiment else {}
         model, load = _find_policy(args, resources, **robot)
+        options["control"] = Control.of(model.info)
         window = None
         if args.mode == "sim" and (args.viewer or args.interactive):
             window = resources.enter_context(

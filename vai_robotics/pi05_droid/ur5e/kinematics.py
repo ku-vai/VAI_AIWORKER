@@ -1,5 +1,7 @@
 """Geometry, units and frame calibration shared by both conversion directions."""
 
+from dataclasses import dataclass
+
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -25,15 +27,38 @@ PANDA_HIGH = np.array([2.8973, 1.7628, 2.8973, -.0698, 2.8973, 3.7525, 2.8973])
 _HAND = Rotation.from_euler("z", -np.pi / 4)
 
 
-def _forward(q):
-    """Virtual grasp centre, with a nominal 103.4 mm offset from the hand."""
+HAND_REACH_M = .107 + .1034  # flange to grasp centre of the Panda's own hand
+
+
+@dataclass(frozen=True)
+class Control:
+    """How a model's arm actions are meant, and the virtual Panda whose joints it was given.
+
+    These belong to the training data of a model. They are not settings to tune.
+    """
+
+    positions: bool = False  # absolute joint targets in radians instead of normalized joint velocities
+    response: tuple = FRANKA_RESPONSE  # how far the arm follows a command, see above. (1, 0) reaches each target
+    reach_m: float = HAND_REACH_M  # flange to fingertips along the tool axis
+    lift_m: float = 0.  # The virtual Panda works this much higher than its reset pose. The robot does not.
+    continuous: bool = False  # Look for joint angles near the last ones instead of near the reset pose.
+
+    @classmethod
+    def of(cls, info):
+        """Read it from a model's record. Models without one use joint velocities."""
+        values = info.get("control")
+        return cls(**dict(values, response=tuple(values["response"]))) if values else cls()
+
+
+def _forward(q, reach_m=HAND_REACH_M):
+    """Virtual grasp centre, `reach_m` from the flange."""
     xyz = np.zeros(3)
     axes = np.eye(3)
     rotations = Rotation.from_euler("XZ", np.column_stack((_TWISTS, q))).as_matrix()
     for origin, rotation in zip(_ORIGINS, rotations, strict=True):
         xyz += axes @ origin
         axes = axes @ rotation
-    return xyz + (.107 + .1034) * axes[:, 2], Rotation.from_matrix(axes) * _HAND
+    return xyz + reach_m * axes[:, 2], Rotation.from_matrix(axes) * _HAND
 
 
 def _along_tool(pose, distance_m):
@@ -57,11 +82,16 @@ class PandaFrame:
     The right yaw depends on the cameras (see rig.py), so there is no default.
     """
 
-    def __init__(self, start_pose, *, yaw_deg):
+    def __init__(self, start_pose, *, yaw_deg, control=Control()):
         if not np.isfinite(yaw_deg):
             raise ValueError("Expected a finite base yaw")
         start, orientation = _pose(start_pose)
         self._base = Rotation.from_euler("z", yaw_deg, degrees=True)
-        home, hand = _forward(PANDA_RESET)
+        self._control = control
+        home, hand = self._forward(PANDA_RESET)
+        home = home + [0., 0., control.lift_m]
         self._offset = start - self._base.apply(home)
         self._tool = (self._base * hand).inv() * orientation
+
+    def _forward(self, q):
+        return _forward(q, self._control.reach_m)

@@ -178,6 +178,9 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(models.find_training("run/500").info["step"], 500)
         self.assertEqual(models.find_model(self.root / "merged").name, "merged")
         self.assertEqual(models.find_model("pi05_droid").path, models.CHECKPOINT)
+        # A training of all weights is complete as it is.
+        self.save("whole", name="whole", kind="finetuned", trains="all", step=1000)
+        self.assertEqual((models.find_model("whole").name, models.find_training("whole").name), ("whole", "whole"))
         for find, name in ((models.find_model, "run"), (models.find_training, "merged"),
                            (models.find_model, "nothing"), (models.find_training, "empty")):
             with self.assertRaises(ValueError):

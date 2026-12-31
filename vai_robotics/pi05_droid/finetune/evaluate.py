@@ -32,6 +32,8 @@ def compare_actions(q, predicted, demonstrated, horizon):
 
 def evaluate(model, demonstrations, *, samples=100, horizon=8, seed=0):
     """Return one row of mean errors per dataset. Every model sees the same frames and noise."""
+    if model.positions:
+        raise ValueError(f"{model.name} uses joint positions, but the demonstrations were converted to velocities.")
     rows = []
     for data in demonstrations:
         policy = load_policy(seed, model)  # Start each dataset with the same noise.

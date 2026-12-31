@@ -59,6 +59,6 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.data)
 
     def test_missing_shard_fails_before_loading_jax(self):
-        with patch.object(serve, "CACHE", self.cache), patch.object(serve, "ASSETS", download.ASSETS):
+        with patch.object(serve, "CACHE", self.cache):
             with self.assertRaisesRegex(RuntimeError, "weights"):
                 serve.load_policy()

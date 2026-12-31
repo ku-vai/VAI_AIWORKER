@@ -5,12 +5,18 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .download import CHECKPOINT
+from .download import CHECKPOINT, JOINT_POSITION_CHECKPOINT
 
 
 PUBLIC = "pi05_droid"
+JOINT_POSITION = "pi05_droid_jointpos"  # another public model, trained on joint targets instead of velocities
 MODELS = Path(__file__).resolve().parents[2] / "checkpoints" / "pi05_droid"
 INFO_FILE = "assets/model.json"
+# The meaning of its actions, see ur5e.kinematics.Control. The public model learned the targets given to DROID's
+# Franka, so it is followed like that arm. The virtual Panda is the one of our fine-tuning, which has the reach of
+# DROID's Robotiq gripper.
+JOINT_POSITION_CONTROL = {"positions": True, "response": [.0855, .698], "reach_m": .27517, "lift_m": .07,
+                          "continuous": True}
 
 
 class Trains(NamedTuple):
@@ -38,6 +44,16 @@ class Model:
     @property
     def name(self):
         return self.info["name"]
+
+    @property
+    def positions(self):
+        """Whether the arm actions are joint positions. Models without a record of it use joint velocities."""
+        return self.info.get("control", {}).get("positions", False)
+
+    @property
+    def public_name(self):
+        """The public model that this one descends from."""
+        return JOINT_POSITION if self.positions else PUBLIC
 
     def record(self):
         """Return what belongs into the record of an experiment."""
@@ -78,12 +94,19 @@ def find_training(name):
 
 
 def find_model(name):
-    """Return a complete model: "pi05_droid", or a merged one by its name below checkpoints/pi05_droid or its path."""
+    """Return a complete model: a public one, or ours by its name below checkpoints/pi05_droid or its path.
+
+    Ours are merged models, or trainings of all weights.
+    """
     if isinstance(name, Model):
         return name
     if str(name) == PUBLIC:
         return Model(CHECKPOINT, {"name": PUBLIC, "kind": "public"})
+    if str(name) == JOINT_POSITION:
+        return Model(JOINT_POSITION_CHECKPOINT,
+                     {"name": JOINT_POSITION, "kind": "public", "control": JOINT_POSITION_CONTROL})
     root = _directory(name)
-    if not (root / INFO_FILE).is_file() or _read(root).info["kind"] != "merged":
+    info = _read(root).info if (root / INFO_FILE).is_file() else {}
+    if info.get("kind") != "merged" and info.get("trains") != "all":
         raise ValueError(f"{root} is not a merged model. Make one with finetune merge. Alpha 1 keeps the training's result.")
     return _read(root)

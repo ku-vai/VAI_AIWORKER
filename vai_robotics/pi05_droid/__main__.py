@@ -1,4 +1,4 @@
-"""Download or serve the OpenPI pi05_droid checkpoint."""
+"""Download or serve OpenPI's pi05_droid and pi05_droid_jointpos checkpoints."""
 
 import argparse
 import sys
@@ -18,7 +18,9 @@ def main(argv=None):
                "For fine-tuning and merging see python -m vai_robotics.pi05_droid.finetune --help.",
     )
     commands = parser.add_subparsers(dest="mode", required=True)
-    commands.add_parser("download", help="download or verify the public checkpoint and tokenizer")
+    download = commands.add_parser("download", help="download or verify a public checkpoint and the tokenizer")
+    download.add_argument("checkpoint", nargs="?", default="pi05_droid", choices=["pi05_droid", "pi05_droid_jointpos"],
+                          help="default %(default)s")
     server = commands.add_parser("serve", help="keep a local OpenPI server running")
     server.add_argument("--port", type=int, default=8805)
     server.add_argument("--model", default="pi05_droid", help="public or merged model, default %(default)s")
@@ -27,7 +29,7 @@ def main(argv=None):
         if args.mode == "download":
             from .download import main as download
 
-            return download()
+            return download(args.checkpoint)
         if not 1 <= args.port <= 65535:
             parser.error("Specify a valid TCP port.")
         from .serve import serve

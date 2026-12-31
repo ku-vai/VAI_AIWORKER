@@ -16,6 +16,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from vai_robotics.pi05_droid.ur5e.fingertips import Fingertips
+from vai_robotics.pi05_droid.ur5e.kinematics import Control
 from vai_robotics.pi05_droid.ur5e.real_session import Filtered, Limits, RealSession
 from vai_robotics.pi05_droid.ur5e import real_session
 from vai_robotics.pi05_droid.ur5e.recording import RealRecorder
@@ -224,6 +225,23 @@ class RealSessionTest(unittest.TestCase):
             far = [min(xyz[0], (xyz - rotation.apply(TOOL))[0]) for _, xyz, rotation in self.arm.commands]
             self.assertGreaterEqual(min(far), wall - 1e-9)
             session._closing.set()
+
+    def test_joint_targets_move_the_arm_to_them(self):
+        control = Control(positions=True, response=(1., 0.), reach_m=.27517, lift_m=.07, continuous=True)
+
+        def infer(inputs):
+            q = np.asarray(inputs["observation/joint_position"], float)
+            targets = q + np.arange(1, 16)[:, None] * [.01, 0, 0, 0, 0, 0, 0]
+            return {"actions": np.c_[targets, np.zeros(15)].astype(np.float32)}
+
+        self.infer = infer
+        before = self.arm.pose()[1]
+        self.open(chunks=1, horizon=8, control=control)
+        self.start()
+        self.assert_stopped("Finished.")
+        turned = (self.arm.commands[-1][2] * before.inv()).as_rotvec()
+        np.testing.assert_allclose(turned, [0., 0., .08], atol=1e-3)
+        self.assertEqual(self.window.shown[-1][0]["filtered"]["speed"]["count"], 0)
 
     def test_filtered_actions_are_counted_by_their_limit(self):
         centre, targets = np.array([-.5, 0., .3]), ((-.5, 0., .3), (-.5, 0., .04), (-.62, 0., .03), (-.6, .3, .0495))

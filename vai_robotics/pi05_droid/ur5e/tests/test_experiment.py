@@ -1,6 +1,7 @@
 """The one file with the settings of the real experiment."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,7 +12,7 @@ import numpy as np
 from vai_robotics.pi05_droid.models import find_model
 from vai_robotics.pi05_droid.ur5e import __main__ as cli
 from vai_robotics.pi05_droid.ur5e.experiment import PATH, Experiment
-from vai_robotics.pi05_droid.ur5e.kinematics import FRANKA_RESPONSE
+from vai_robotics.pi05_droid.ur5e.kinematics import Control
 from vai_robotics.pi05_droid.ur5e.real_session import Limits
 
 
@@ -73,8 +74,9 @@ class ExperimentTest(unittest.TestCase):
         self.assertEqual(options["fingertip_offset_m"], experiment.fingertip_offset_mm / 1000)
         self.assertEqual(options["use_gripper"], experiment.use_gripper)
         self.assertEqual(options["reset_deg"], experiment.initial_joints_deg)
+        self.assertEqual(options["control"], Control(positions=False, response=(.0855, .698)))
         self.assertEqual(recorder.call_args.args[1], {
-            "yaw_deg": 180., "franka_response": FRANKA_RESPONSE, "seed": 7,
+            "yaw_deg": 180., "control": asdict(Control()), "seed": 7,
             "model": find_model("pi05_droid").record()} | experiment.record())
 
 

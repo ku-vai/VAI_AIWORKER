@@ -17,12 +17,15 @@ def prepare_image(frame):
 
 
 @contextmanager
-def connect_policy(port):
-    """Use OpenPI's binary protocol with bounded connects, reads and graceful cleanup."""
+def connect_policy(port, policies=("pi05_droid",)):
+    """Use OpenPI's binary protocol with bounded connects, reads and graceful cleanup.
+
+    `policies` names the kinds of actions the caller understands.
+    """
     with connect(f"ws://127.0.0.1:{port}", compression=None, proxy=None, open_timeout=5, close_timeout=2,
                  max_size=1024 * 1024) as socket:
         metadata = msgpack_numpy.unpackb(socket.recv(timeout=10))
-        if metadata.get("policy", "pi05_droid") != "pi05_droid" or metadata.get("hz", DROID_HZ) != DROID_HZ:
+        if metadata.get("policy", "pi05_droid") not in policies or metadata.get("hz", DROID_HZ) != DROID_HZ:
             raise ValueError(f"Incompatible policy metadata: {metadata}")
 
         def infer(request):
@@ -51,5 +54,5 @@ def infer_actions(infer, inputs):
     result = infer(inputs)
     actions = np.asarray(result.get("actions"))
     if actions.shape != (HORIZON, 8) or actions.dtype.kind != "f" or not np.isfinite(actions).all():
-        raise ValueError(f"pi05_droid must return a finite ({HORIZON}, 8) floating-point action chunk.")
+        raise ValueError(f"The policy must return a finite ({HORIZON}, 8) floating-point action chunk.")
     return actions

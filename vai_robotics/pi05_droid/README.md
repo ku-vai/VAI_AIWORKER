@@ -233,7 +233,23 @@ uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_roboti
 | 목표를 모두 더함 | 129 mm | 321% |
 | 지금 방식 | 20 mm | 91% |
 
-`DroidPolicy`를 쓰는 모든 실행(`sim`, `shadow`, `real` 등)에 적용된다. `convert`는 이 반응을 거꾸로 계산해 학습할 명령을 만든다. 그래서 파인튜닝한 모델과 병합한 모델도 공개 모델과 똑같이 실행한다. 이 값을 바꾸면 데이터를 다시 변환해야 한다.
+`DroidPolicy`를 쓰는 모든 실행(`sim`, `shadow`, `real` 등)에 적용된다. `convert`는 이 반응을 거꾸로 계산해 학습할 명령을 만든다. 그래서 파인튜닝한 모델과 병합한 모델도 공개 모델과 똑같이 실행한다. 이 값을 바꾸면 데이터를 다시 변환해야 한다. 관절 위치를 내는 모델은 아래처럼 다르다.
+
+## 관절 위치 모델 (`pi05_droid_jointpos`)
+
+`pi05_droid_jointpos`는 속도 대신 관절의 목표 각도를 내는 별도의 공개 모델이다. `download pi05_droid_jointpos`로 받고(12.44 GB) `--model pi05_droid_jointpos`로 실행한다. 속도 모델과 가중치를 섞을 수 없다. 이 저장소의 `finetune train`과 `finetune evaluate`는 속도 모델만 다루고, `finetune merge`는 둘 다 다룬다.
+
+모델 기록(`assets/model.json`)의 `control`이 [변환 방식](ur5e/kinematics.py)을 정한다. 학습 데이터를 만든 방법과 같아야 하는 값이며 실험 설정이 아니다. 기록에 없으면 속도 모델이다.
+
+| 값 | 속도 모델 | 관절 위치 모델 |
+| --- | --- | --- |
+| `positions` | 속도를 `0.2 rad`씩 더함 | 목표 각도를 그대로 사용 |
+| `response` | Franka의 반응 | 공개 모델은 Franka의 반응, 시연으로 학습한 모델은 `[1, 0]`(목표까지 이동). 시연의 정답이 명령이 아니라 실제로 도달한 다음 자세이기 때문이다 |
+| `reach_m` | 0.2104 (Panda 손) | 0.27517 (DROID의 Robotiq) |
+| `lift_m` | 0 | 0.07. 가상 Panda만 높여 관절 한계를 피한다. 로봇은 올라가지 않는다 |
+| `continuous` | 시작 자세에 가까운 해 | 직전 해에 가까운 해. 관측 사이의 경로도 따라간다 |
+
+한 스텝에 관절이 0.2 rad 넘게 움직이는 목표는 DROID의 한계와 같게 자르고 창의 `Speed`에 센다.
 
 ## 실기 구동
 
@@ -264,7 +280,7 @@ uv run --locked --project vai_robotics/pi05_droid --extra hardware -m vai_roboti
 | `Height` | TCP 목표가 최저 높이보다 낮아서 올린 액션 |
 | `Wall` | TCP 목표가 `min_x_mm`을 넘어서 당긴 액션 |
 | `Reach` | `reach_mm`을 벗어나서 당긴 액션. `reach_mm`이 `inf`면 나오지 않는다 |
-| `Speed` | 관절 속도가 [-1, 1]을 벗어나서 자른 액션 (OpenPI와 같음) |
+| `Speed` | 관절 속도가 [-1, 1]을 벗어나서 자른 액션 (OpenPI와 같음). 관절 위치 모델은 목표가 0.2 rad보다 먼 액션 |
 
 `max`는 가장 크게 바꾼 양이고, 지금 걸려 있는 항목은 주황색으로 `now`에 그 양이 나온다. 위치는 1 mm 넘게 바뀐 것만 센다. 목표는 매 추론에서 실제 위치를 기준으로 다시 정해지므로, `max`는 정책이 끝까지 가려던 거리가 아니라 한 번의 추론에서 더 가려던 거리다.
 

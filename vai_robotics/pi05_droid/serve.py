@@ -1,41 +1,59 @@
 """Serve an OpenPI JAX policy on loopback, independently of robot I/O."""
 
+import dataclasses
 import os
 import time
 
 from . import DROID_HZ, HORIZON
-from .download import ASSETS, CACHE
+from .download import CACHE, assets_for
 from .models import PUBLIC, find_model
 
 
-def prepare_openpi():
-    """Check the downloaded files and point OpenPI and JAX to them. Call this before importing either."""
-    for name, info in ASSETS.items():
+def prepare_openpi(checkpoint=PUBLIC):
+    """Check the files of a public model and point OpenPI and JAX to them. Call this before importing either."""
+    for name, info in assets_for(checkpoint).items():
         path = CACHE / name
         if not path.is_file() or path.stat().st_size != info["size"]:
-            raise RuntimeError(f"Missing or incomplete asset {name}. Run the download command first.")
+            raise RuntimeError(f"Missing or incomplete asset {name}. Run download {checkpoint} first.")
     os.environ["OPENPI_DATA_HOME"] = str(CACHE)
     os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(CACHE.parent / "jax-cache"))
 
 
+def openpi_config(model):
+    """Return OpenPI's configuration for pi05_droid, or the one it uses to serve pi05_droid_jointpos.
+
+    The latter was trained on the distance from the current joints to every target. Its last step adds them again.
+    """
+    from openpi import transforms
+    from openpi.policies import droid_policy
+    from openpi.training import config
+
+    droid = config.get_config("pi05_droid")
+    if not model.positions:
+        return droid
+    outputs = [transforms.AbsoluteActions(transforms.make_bool_mask(7, -1)), droid_policy.DroidOutputs()]
+    before = droid.data.data_transforms
+    return dataclasses.replace(droid, data=dataclasses.replace(
+        droid.data, data_transforms=lambda config: dataclasses.replace(before(config), outputs=outputs)))
+
+
 def load_policy(seed=None, model=PUBLIC):
-    """Load the public JAX checkpoint or a merged model. Local inference needs no server or socket.
+    """Load a public JAX checkpoint or one of our models. Local inference needs no server or socket.
 
     OpenPI starts its action noise from key 0. Give a seed to draw different noise.
     """
-    prepare_openpi()
-    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     model = find_model(model)
+    prepare_openpi(model.public_name)
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
     try:
         import jax
         from openpi.policies import policy_config
-        from openpi.training import config
     except ModuleNotFoundError as exc:
         raise RuntimeError(f"Install the local inference dependencies with uv. Missing {exc.name}.") from exc
 
     print("Loading", model.name, "on", jax.devices(), flush=True)
-    policy = policy_config.create_trained_policy(config.get_config("pi05_droid"), model.path)
+    policy = policy_config.create_trained_policy(openpi_config(model), model.path)
     if seed is not None:
         policy._rng = jax.random.key(seed)  # create_trained_policy does not pass a key on.
     return policy
@@ -56,4 +74,4 @@ def serve(port, model=PUBLIC):
         raise RuntimeError(f"Unexpected policy action shape {actions.shape}")
     print(f"{model.name} ready in {time.monotonic() - start:.1f}s on ws://127.0.0.1:{port}")
     WebsocketPolicyServer(policy, host="127.0.0.1", port=port,
-                          metadata={"policy": "pi05_droid", "hz": DROID_HZ, "model": model.record()}).serve_forever()
+                          metadata={"policy": model.public_name, "hz": DROID_HZ, "model": model.record()}).serve_forever()

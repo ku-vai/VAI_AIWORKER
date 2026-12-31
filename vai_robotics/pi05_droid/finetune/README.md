@@ -101,6 +101,7 @@ finetune train pepper-v1 --setup lora_language --data datasets/pi05_droid/pepper
 finetune merge pepper-v1 --alpha 1                            # 병합하지 않은 비교 기준
 finetune merge pepper-v1 --alpha 0.25 0.5 0.75                # 모든 부분
 finetune merge pepper-v1 --alpha 0.25 0.5 0.75 --only-language  # 언어 모델만, 나머지는 학습 후 그대로
+finetune merge jointpos-ft-1000 --alpha 0.25 --follow base    # 관절 위치 모델. 팔이 목표를 따라가는 방식은 원본을 따름
 ```
 
 논문은 언어 모델만 병합해도 전체를 병합한 것과 비슷했다고 보고한다. 실기 실험에서는 α를 0.25, 0.5, 0.75 중에서 골랐다. 모델 하나에 약 13 GB와 40초~1분이 필요하다. `merge`를 거친 모델만 실행할 수 있다.

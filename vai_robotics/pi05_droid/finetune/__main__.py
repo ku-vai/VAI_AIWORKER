@@ -45,6 +45,9 @@ def parse_args(argv=None):
                             "One model is saved for each value")
     merge.add_argument("--only-language", action="store_true",
                        help="merge only the language model, and take the rest from the fine-tuned model")
+    merge.add_argument("--follow", choices=["trained", "base"], default="trained",
+                       help="whose way of following the arm actions the merged model gets, default %(default)s. "
+                            "It only differs for joint position models")
     merge.add_argument("--name", type=_name, help="prefix of the new names, default the model's name")
 
     evaluate = commands.add_parser("evaluate", help="compare the predictions of models on demonstrations")
@@ -91,7 +94,7 @@ def _merge(args):
         if args.only_language:
             alphas = {"vision": 1., "language": alpha, "action": 1.}
         name = f"{args.name or model.name}-{'language' if args.only_language else 'alpha'}{alpha:g}"
-        print(f"Saved {merge(model.path, name, alphas)}", flush=True)
+        print(f"Saved {merge(model.path, name, alphas, args.follow)}", flush=True)
 
 
 def _evaluate(args):

@@ -11,8 +11,16 @@ from urllib.request import Request, urlopen
 
 
 CACHE = Path(__file__).resolve().parents[2] / ".cache" / "pi05-droid" / "data"
-CHECKPOINT = CACHE / "openpi-assets/checkpoints/pi05_droid"
+_CHECKPOINTS = "openpi-assets/checkpoints/"
+CHECKPOINT = CACHE / _CHECKPOINTS / "pi05_droid"
+JOINT_POSITION_CHECKPOINT = CACHE / _CHECKPOINTS / "pi05_droid_jointpos"
 ASSETS = json.loads(Path(__file__).with_name("assets.json").read_text(encoding="utf-8"))
+
+
+def assets_for(checkpoint):
+    """Return the files a public checkpoint needs, which are its own and those shared by all."""
+    return {name: info for name, info in ASSETS.items()
+            if not name.startswith(_CHECKPOINTS) or name.startswith(f"{_CHECKPOINTS}{checkpoint}/")}
 
 
 def _valid(path, size, sha256):
@@ -63,10 +71,11 @@ def fetch(name):
     print(f"Verified {name} ({info['size']:,} bytes)", flush=True)
 
 
-def main():
-    print(f"Checking {len(ASSETS)} files ({sum(x['size'] for x in ASSETS.values()) / 1e9:.2f} GB)", flush=True)
+def main(checkpoint="pi05_droid"):
+    assets = assets_for(checkpoint)
+    print(f"Checking {len(assets)} files ({sum(x['size'] for x in assets.values()) / 1e9:.2f} GB)", flush=True)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(fetch, ASSETS))
+        list(pool.map(fetch, assets))
 
 
 if __name__ == "__main__":

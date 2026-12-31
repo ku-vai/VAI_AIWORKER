@@ -311,6 +311,8 @@ def train(name, setup, setup_name, data, *, pretrain_data=(), base="pi05_droid",
           keep_every=None, workers=4, resume=False):
     """Train and save to checkpoints/pi05_droid/<name>/<step>. The last checkpoint can be resumed."""
     base = find_model(base)
+    if base.positions:
+        raise ValueError(f"{base.name} uses joint positions, but this training makes joint velocities from demonstrations.")
     directory = MODELS / name
     if directory.exists() and not resume:
         raise ValueError(f"{directory} already exists. Choose another name or use --resume.")

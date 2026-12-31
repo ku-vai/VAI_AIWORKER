@@ -375,7 +375,8 @@ def main(argv=None):
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
 
-    from .camera_alignment_page import AlignmentPage, address_towards
+    from .camera_alignment_page import AlignmentPage
+    from .phone_page import address_towards
     from .panel.camera_alignment import run
 
     with ExitStack() as stack:

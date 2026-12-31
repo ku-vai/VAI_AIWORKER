@@ -71,19 +71,19 @@ class Window:
 
     def live(self, status, images, **content):
         """Display the state and camera images of a real robot."""
-        self._send("live", status=status, images=images and {k: _jpeg(v) for k, v in images.items()}, **content)
+        self._send("live", status=status, images=images and {k: b64encode(jpeg(v)).decode("ascii") for k, v in images.items()}, **content)
 
 
-def _jpeg(image):
+def jpeg(image):
     buffer = BytesIO()
     Image.fromarray(image).save(buffer, format="JPEG", quality=85)
-    return b64encode(buffer.getvalue()).decode("ascii")
+    return buffer.getvalue()
 
 
 @contextmanager
-def open_window(task, *, interactive, model_name, module="window_app"):
+def open_window(task, *, interactive, model_name, module="window_app", **options):
     """Open the window. A finished replay stays on screen after this process releases the GPU."""
-    process = _spawn(json.dumps(dict(task=task, interactive=interactive, model_name=model_name)), module)
+    process = _spawn(json.dumps(dict(task=task, interactive=interactive, model_name=model_name, **options)), module)
     keep = False
     try:
         if process.stdout.readline().strip() != b"ready":

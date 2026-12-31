@@ -317,6 +317,36 @@ class RealSessionTest(unittest.TestCase):
         self.start()
         self.wait(lambda: len(self.arm.commands) > sent)
 
+    def test_grip_reset_restarts_a_locked_gripper_only_while_the_arm_is_idle(self):
+        self.open(chunks=50, use_gripper=True)
+        self.start()
+        self.window.requests.append(dict(gripper=True))
+        time.sleep(.1)
+        self.assertEqual(self.gripper.restarts, 0)
+        self.gripper.locked = True
+        self.assert_stopped("press GRIP RESET")
+        sent = len(self.arm.commands)
+        self.window.requests.append(dict(gripper=True))
+        self.wait(lambda: "power off and on" in self.note)
+        for request in (dict(run="reach"), dict(reset=True), dict(gripper=True)):
+            self.window.requests.append(request)
+        time.sleep(.1)
+        self.assertEqual((self.gripper.restarts, len(self.arm.commands), self.phase), (1, sent, "idle"))
+        self.gripper.restarting = False
+        self.wait(lambda: "press GRIP RESET" in self.note)  # Its switch is still pressed.
+        self.window.requests.append(dict(gripper=True))
+        self.wait(lambda: self.gripper.restarts == 2)
+        self.gripper.locked = self.gripper.restarting = False
+        self.wait(lambda: self.note == "The gripper is ready.")
+        self.start()
+        self.wait(lambda: len(self.arm.commands) > sent)
+
+    def test_stop_shows_its_reason(self):
+        self.open(chunks=50)
+        self.start()
+        self.window.requests.append(dict(stop=True, why="The phone does not respond."))
+        self.assert_stopped("Stopped. The phone does not respond.")
+
     def test_stop_during_inference_discards_its_result(self):
         self.delay = .4
         self.open()

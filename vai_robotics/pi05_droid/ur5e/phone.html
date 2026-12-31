@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>정책 실행</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #101215; color: #e6e9ec; font: 16px/1.45 system-ui, "Noto Sans KR", sans-serif; }
+  main { display: grid; gap: 8px; max-width: 1400px; margin: auto; padding-bottom: 24px; }
+  header { padding: 10px 16px 0; }
+  h1 { margin: 0; font-size: 1.375rem; }
+  .run { color: #4cc38a; } .wait { color: #e3b341; } .idle { color: #e6e9ec; } .error { color: #ff8a80; }
+  p { margin: 0; overflow-wrap: anywhere; } .muted { color: #8b949e; font-size: .875rem; }
+  #locked { margin: 0 16px; padding: 10px 12px; background: #7a2622; border-radius: 8px; font-weight: 600; }
+  .pictures { display: grid; gap: 4px; }
+  figure { position: relative; margin: 0; }
+  figcaption { position: absolute; top: 0; left: 0; padding: 2px 10px; background: #101215cc; font-size: .8125rem; }
+  img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #181b1f; }
+  .old img { opacity: .3; } .old figcaption::after { content: " · 영상 없음"; color: #ff8a80; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 0 16px; margin: 0; padding: 0 16px; }
+  dt, dd { margin: 0; padding: 7px 0; border-top: 1px solid #272c32; }
+  dt { color: #8b949e; } dd { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  footer { padding: 0 16px; }
+  body.control main { padding-bottom: 190px; }
+  #control { display: none; }
+  body.control #control { display: block; position: fixed; inset: auto 0 0; padding: 10px 12px 14px; background: #181b1f;
+                          border-top: 1px solid #323940; }
+  #control > div { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; max-width: 700px; margin: auto; }
+  textarea { width: 100%; margin-top: 6px; padding: 8px 10px; font: inherit; color: inherit; background: #181b1f;
+             border: 1px solid #323940; border-radius: 8px; resize: vertical; }
+  button { position: relative; overflow: hidden; min-height: 56px; padding: 4px; font: inherit; font-weight: 600; color: #101215;
+           background: #68e4c7; border: 0; border-radius: 8px; touch-action: none; user-select: none; -webkit-user-select: none;
+           -webkit-touch-callout: none; }
+  button small { display: block; font-weight: 400; }
+  button:disabled { opacity: .35; }
+  button::before { content: ""; position: absolute; inset: 0; background: #ffffff80; transform: scaleX(0); transform-origin: left; }
+  button.held::before { transform: scaleX(1); transition: transform .7s linear; }
+  #stop { grid-column: 1 / -1; min-height: 72px; font-size: 1.375rem; color: #fff; background: #d9584f; }
+  #answer { max-width: 700px; margin: 0 auto 6px; color: #ff8a80; }
+  @media (orientation: landscape) { .pictures { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="state">연결하는 중</h1>
+    <p id="task"></p>
+    <textarea id="wanted" rows="2" maxlength="300" autocapitalize="off" autocomplete="off" spellcheck="false" hidden
+              aria-label="다음에 실행할 과제 문장 (영어)"></textarea>
+    <p class="muted" id="note"></p>
+  </header>
+  <p id="locked" hidden>그리퍼 잠김. 눌린 것을 풀고 GRIP RESET을 누르세요.</p>
+  <div class="pictures">
+    <figure class="old"><img id="front" alt="앞 카메라 영상"><figcaption>앞 카메라</figcaption></figure>
+    <figure class="old"><img id="wrist" alt="손목 카메라 영상"><figcaption>손목 카메라</figcaption></figure>
+  </div>
+  <dl id="rows"></dl>
+  <footer class="muted">
+    <p id="model"></p>
+    <p id="hint">보기 전용입니다. 조작하려면 PC 창의 QR 코드를 찍어 여세요. 영상은 조금 늦을 수 있습니다.</p>
+  </footer>
+</main>
+<div id="control">
+  <p id="answer"></p>
+  <div>
+    <button id="reset" type="button" disabled>RESET<small>길게 누르기</small></button>
+    <button id="gripper" type="button" disabled>GRIP RESET<small>길게 누르기</small></button>
+    <button id="run" type="button" disabled>START<small>길게 누르기</small></button>
+    <button id="stop" type="button">STOP</button>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const key = location.hash.slice(1);
+const phone = Array.from(crypto.getRandomValues(new Uint8Array(9)), byte => byte.toString(36)).join("");
+let filled = false;
+function show(now) {
+  $("state").textContent = now.state;
+  $("state").className = now.tone;
+  if (!key) $("task").textContent = now.task || "";
+  else if (!filled && now.task) { $("wanted").value = now.task; filled = true; }
+  for (const name of ["reset", "gripper", "run"]) {
+    $(name).disabled = !now.idle;
+    if (!now.idle) $(name).classList.remove("held");
+  }
+  $("note").textContent = now.note || "";
+  $("locked").hidden = !now.locked;
+  if (now.model) $("model").textContent = "모델: " + now.model;
+  $("rows").replaceChildren(...(now.rows || []).flatMap(row => row.map((text, i) => {
+    const cell = document.createElement(i ? "dd" : "dt");
+    cell.textContent = text;
+    return cell;
+  })));
+}
+async function get(path) {
+  const answer = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(4000)});
+  if (!answer.ok) throw new Error(answer.status);
+  return answer;
+}
+async function follow(update, pause) {
+  for (;;) {
+    if (document.hidden) { await wait(300); continue; }
+    try { await update(); await wait(pause); } catch { await wait(700); }
+  }
+}
+follow(async () => {
+  try { show(await (await get("/state?phone=" + phone)).json()); }
+  catch (error) {
+    show({state: "연결 끊김", tone: "error", note: "PC의 정책 창과 휴대폰 Wi-Fi를 확인하세요."});
+    throw error;
+  }
+}, 150);
+async function send(command) {
+  const answer = await fetch("/command", {
+    method: "POST", signal: AbortSignal.timeout(command === "stop" ? 800 : 3000),
+    body: JSON.stringify({key, phone, command, task: $("wanted").value}),
+  });
+  return answer.status;
+}
+const refusals = {400: "과제 문장을 확인하세요.", 403: "이 QR 코드는 만료됐습니다. PC 창의 QR 코드를 다시 찍으세요.",
+                  409: "로봇이 이미 움직이거나 준비되지 않았습니다."};
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  $("answer").textContent = "";
+  for (;;) {  // Lost requests are repeated until one arrives.
+    try {
+      const status = await send("stop");
+      $("answer").textContent = refusals[status] || "";
+      break;
+    } catch {
+      $("answer").textContent = "STOP을 보내지 못했습니다. 비상정지 버튼을 누르세요. 다시 보내는 중입니다.";
+      await wait(100);
+    }
+  }
+  stopping = false;
+}
+if (key) {
+  document.body.className = "control";
+  $("wanted").hidden = false;
+  $("hint").textContent = "이 화면에서 시작한 동작은 화면이 꺼지거나 다른 앱으로 가면 2초 안에 멈춥니다. " +
+    "비상정지 버튼을 손이 닿는 곳에 두세요. 영상은 조금 늦을 수 있습니다.";
+  document.oncontextmenu = event => { if (event.target.closest("button")) event.preventDefault(); };
+  $("stop").onpointerdown = stop;
+  $("stop").onclick = stop;
+  for (const name of ["reset", "gripper", "run"]) {
+    let timer;
+    const button = $(name);
+    const release = () => { clearTimeout(timer); button.classList.remove("held"); };
+    button.onpointerdown = () => {
+      release();
+      $("wanted").blur();
+      button.classList.add("held");
+      timer = setTimeout(async () => {
+        if (button.disabled || !button.classList.contains("held")) return;
+        release();
+        try { $("answer").textContent = refusals[await send(name)] || ""; }
+        catch { $("answer").textContent = "보내지 못했습니다. Wi-Fi를 확인하세요."; }
+      }, 700);
+    };
+    for (const end of ["pointerup", "pointerleave", "pointercancel"]) button.addEventListener(end, release);
+  }
+}
+for (const name of ["front", "wrist"]) {
+  let last;
+  follow(async () => {
+    const figure = $(name).parentElement;
+    try {
+      const url = URL.createObjectURL(await (await get("/image/" + name)).blob());
+      $(name).src = url;
+      if (last) URL.revokeObjectURL(last);
+      last = url;
+      figure.className = "";
+    } catch (error) { figure.className = "old"; throw error; }
+  }, 60);
+}
+</script>
+</body>
+</html>

@@ -33,7 +33,7 @@ _CAMERA_REOPEN_S = 2.     # without images while the arm is idle, before the cam
 _INFERENCE_TIMEOUT_S = 3.
 _GRIPPER_START_S = 1.      # Taking control of the arm can hold up the gripper's readings for a moment.
 _FEED_HZ = 15
-_LOCKED = "The gripper is locked by its safety switch. Free it, then switch its power off and on."
+_LOCKED = "The gripper is locked by its safety switch. Free it, then press GRIP RESET."
 _CUT_MM = 1.              # Smaller changes to a target are not counted as filtered.
 _CLOSING_LEAD_MM = 10.    # The arm rises for a gripper this much further closed, since it follows with a delay.
 _IDLE = "idle"
@@ -151,6 +151,7 @@ class RealSession:
         self._tool = flange.inv().apply(pose[0] - flange_xyz), flange.inv() * pose[1]
         self.reset_pose = self._tcp(self._home.target)
         self._closed = None
+        self._restarting = False
         self._width = gripper.width_mm or 0.  # the last known one
         self._fingertips = Fingertips()
         if self.reset_pose[0][2] < limits.lowest_z():
@@ -312,6 +313,10 @@ class RealSession:
                             filtered=self._filtered.record(),
                             video=bool(self._recorder and self._recorder.last_video))
         if self._phase == _IDLE:
+            if self._restarting and not self._gripper.restarting:
+                self._restarting = False
+                self._note = (f"The gripper does not answer. {self._gripper.status}" if width is None else
+                              _LOCKED if self._gripper.locked else "The gripper is ready.")
             return
         if now - self._heard > _WINDOW_TIMEOUT_S:
             raise RuntimeError("The window does not respond.")
@@ -328,7 +333,7 @@ class RealSession:
                 self._closing.set()
             elif "stop" in request:
                 if self._phase != _IDLE:
-                    self._halt("Stopped.")
+                    self._halt(" ".join(filter(None, ("Stopped.", request.get("why")))))
             elif self._phase != _IDLE or not self._ready:
                 continue
             elif "run" in request:
@@ -337,6 +342,11 @@ class RealSession:
             elif "reset" in request:
                 started = True
                 self._begin(self._start_reset)
+            elif "gripper" in request:
+                if not self._gripper.restarting:
+                    print("GRIP RESET")
+                    self._gripper.restart()
+                    self._restarting, self._note = True, "Switching the gripper's power off and on..."
             elif "video" in request and self._recorder and self._recorder.last_video:
                 # The desktop's own player. It outlives this program.
                 subprocess.Popen(["xdg-open", self._recorder.last_video], start_new_session=True,
@@ -344,6 +354,8 @@ class RealSession:
         return started
 
     def _begin(self, start, *args):
+        if self._gripper.restarting:
+            return  # The displayed note tells it.
         self._note = ""
         try:
             start(*args)

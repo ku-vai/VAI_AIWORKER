@@ -169,10 +169,13 @@ class FakeRTDE:
 class FakeGripper:
     status = "RG2"
     width_mm = 110.
-    locked = False
+    locked = restarting = False
 
     def __init__(self):
-        self.driven, self.stops = [], 0
+        self.driven, self.stops, self.restarts = [], 0, 0
+
+    def restart(self):
+        self.restarts, self.restarting = self.restarts + 1, True
 
     def drive(self, closed):
         self.driven.append(closed)

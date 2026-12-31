@@ -7,6 +7,8 @@ import os
 import secrets
 from pathlib import Path
 
+from vai_robotics.ur5e.phone_page import PORT, address_towards
+
 from .. import DROID_HZ, HORIZON
 from ..models import JOINT_POSITION, PUBLIC, Model, find_model
 from ..policy import connect_policy
@@ -42,6 +44,9 @@ def parse_args(argv=None):
     real = commands.add_parser("real", help="move the real robot from a window with START, STOP and RESET")
     real.add_argument("--record-dir", type=Path, default=Path("logs/ur5e"),
                       help="every run is saved to a new directory in here, default %(default)s")
+    real.add_argument("--phone", action="store_true", help="also serve a page for phones. Everyone in the robot's "
+                                                           "network can watch, the QR code in the window allows control")
+    real.add_argument("--phone-port", type=int, default=PORT, help="default %(default)s")
     for runner in (sim, shadow, real):
         runner.add_argument("--prompt", default="Move the gripper above the red block.")
         runner.add_argument("--model", help="pi05_droid_jointpos or a model in checkpoints/pi05_droid, default pi05_droid")
@@ -59,7 +64,7 @@ def parse_args(argv=None):
         reader.add_argument("--front-serial", help="USB RealSense serial, default D435i")
         reader.add_argument("--wrist-serial", help="USB RealSense serial, default D405")
     args = parser.parse_args(argv)
-    if getattr(args, "port", None) is not None and not 1 <= args.port <= 65535:
+    if any(not 1 <= port <= 65535 for name in ("port", "phone_port") if (port := getattr(args, name, None)) is not None):
         parser.error("Specify a valid TCP port.")
     if args.mode in ("sim", "shadow"):
         if args.chunks is None:
@@ -131,6 +136,7 @@ def _run_real(args):
     from vai_robotics.ur5e.initial_pose import InitialPoseReturn
     from vai_robotics.ur5e.rg2_visual import OPEN_WIDTH_MM
 
+    from .phone import RunPage, SharedWindow
     from .real_session import Limits, RealSession
     from .recording import RealRecorder
 
@@ -143,8 +149,16 @@ def _run_real(args):
             args.robot_ip, args.gripper_ip, force_n=experiment.gripper_force_n, open_width_mm=OPEN_WIDTH_MM,
             max_lead=(experiment.stop_lag_mm / 1000, experiment.stop_lag_rad), await_cameras=False,
             **_cameras(args, experiment)))
+        page = None
+        if args.phone:
+            page = resources.enter_context(RunPage(model.name, address_towards(args.robot_ip), args.phone_port,
+                                                   args.prompt))
+            print(f"Phone: {page.control_url}")
         window = resources.enter_context(open_window(
-            args.prompt, interactive=True, model_name=model.name, module="real_window_app"))
+            args.prompt, interactive=True, model_name=model.name, module="real_window_app",
+            phone=page.control_url if page else ""))
+        if page:
+            window = SharedWindow(window, page)
         control = Control.of(model.info)
         settings = {"yaw_deg": YAW_DEG, "control": asdict(control), "seed": args.seed,
                     "model": model.record()} | experiment.record()

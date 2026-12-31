@@ -25,6 +25,8 @@ class RG2:
     MAX_FEEDBACK_WIDTH_MM = 120.0
     INPUT_TIMEOUT = 0.15
     FEEDBACK_TIMEOUT = 0.30
+    POWER_UNIT = 63     # The Compute Box itself, which switches the power of its tools.
+    RESTART_TIME = 6.0  # An RG2 answered 3.3 s after its power was switched off and on.
     START_DELAY = 0.30  # A grip command may show up as busy only after a few polls.
 
     def __init__(self, host, *, port=502, force_n=DEFAULT_GRIP_FORCE_N, open_width_mm=DEFAULT_OPEN_WIDTH_MM):
@@ -44,7 +46,8 @@ class RG2:
         self._feedback_at = self._input_at = -math.inf
         self._status = "RG2 연결 대기"
         self._safety = False
-        self._commanded_at = self._halt_until = -math.inf
+        self._commanded_at = self._halt_until = self._restarted_at = -math.inf
+        self._restart = False
         self._reset_input()
 
     def _reset_input(self):
@@ -97,6 +100,21 @@ class RG2:
         with self._lock:
             return self._safety and time.monotonic() - self._feedback_at < self.FEEDBACK_TIMEOUT
 
+    def restart(self):
+        """Switch the RG2's power off and on, which frees it from its safety stop. It must not be in use."""
+        with self._lock:
+            self._reset_input()
+            self._restart, self._restarted_at = True, time.monotonic()
+
+    @property
+    def restarting(self):
+        """Whether the RG2 may still be starting. It accepts no commands until then."""
+        with self._lock:
+            return self._is_restarting(time.monotonic())
+
+    def _is_restarting(self, now):
+        return now - self._restarted_at < self.RESTART_TIME
+
     @property
     def status(self):
         with self._lock:
@@ -108,7 +126,7 @@ class RG2:
         """Supply both-button state every tick in REAL, or None to revoke control."""
         now = time.monotonic()
         with self._lock:
-            if (chord is None or self._safety or self._stop.is_set() or
+            if (chord is None or self._safety or self._stop.is_set() or self._is_restarting(now) or
                     now - self._feedback_at >= self.FEEDBACK_TIMEOUT):
                 self._reset_input()
                 return
@@ -126,7 +144,8 @@ class RG2:
         """Supply the wanted state every tick from a program. Unlike a button, it also applies the first state."""
         now = time.monotonic()
         with self._lock:
-            if self._safety or self._stop.is_set() or now - self._feedback_at >= self.FEEDBACK_TIMEOUT:
+            if (self._safety or self._stop.is_set() or self._is_restarting(now) or
+                    now - self._feedback_at >= self.FEEDBACK_TIMEOUT):
                 self._reset_input()
                 return
             if now - self._input_at >= self.INPUT_TIMEOUT:
@@ -186,6 +205,12 @@ class RG2:
             return 0, [self._force, target_width, 1]
 
     def _poll(self):
+        with self._lock:
+            restart, self._restart = self._restart, False  # Never repeated, even if it fails.
+        if restart:
+            result = self._client.write_register(0, 2, device_id=self.POWER_UNIT)
+            if result.isError():
+                raise OSError(f"RG2 restart failed: {result}")
         # FC3, actual width (aluminum finger spacing in tenths of mm) and status.
         feedback = self._client.read_holding_registers(267, count=2, device_id=self.UNIT)
         if feedback.isError() or len(feedback.registers) != 2:

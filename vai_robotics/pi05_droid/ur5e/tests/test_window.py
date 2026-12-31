@@ -161,9 +161,10 @@ assert min(share(pixels, (250, 0, 250)), share(pixels, (0, 250, 250))) > .1, "ca
 assert "button1" not in window._bar_parts or not click("button1"), "START works without a model"
 live("idle")
 assert click("button1") == [{"run": "reach"}] and click("button2") == [{"reset": True}]
-assert not click("button3"), "VIDEO works without a recording"
+assert click("button3") == [{"gripper": True}]
+assert not click("button4"), "VIDEO works without a recording"
 live("idle", video=True)
-assert click("button3") == [{"video": True}]
+assert click("button4") == [{"video": True}]
 said = io.StringIO()
 with contextlib.redirect_stdout(said):
     window._on_key(None, glfw.KEY_ENTER, 0, glfw.PRESS, 0)
@@ -171,7 +172,14 @@ assert not said.getvalue(), "Enter starts the robot"
 for phase in ("idle", "executing"):
     live(phase)
     assert click("button") == [{"stop": True}]
-assert not click("button1") and not click("button2"), "START or RESET works during a run"
+assert not any(click(f"button{i}") for i in range(1, 5)), "a button other than STOP works during a run"
+window.phone = "http://192.0.2.104:8090/#aB3-aB3_aB3x"
+import cv2
+pixels = live("idle")
+height, width = pixels.shape[:2]
+corner = pixels[height // 2:height * 4 // 5, width * 3 // 4:width * 6 // 7].repeat(4, 0).repeat(4, 1)
+assert cv2.QRCodeDetector().detectAndDecode(corner)[0] == window.phone, "the QR code cannot be read"
+window.phone = ""
 alarm = share(live("idle", locked=True), (217, 88, 79)) - share(live("idle"), (217, 88, 79))
 assert alarm > .005, "a locked gripper is not visible"
 counted = live("idle", actions=8)

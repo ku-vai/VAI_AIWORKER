@@ -1,7 +1,7 @@
 """The window of a real robot run: live cameras, measured pose, policy inputs, START, STOP and RESET,
-and VIDEO to open the recording of the last run.
+GRIP RESET to restart a locked gripper, and VIDEO to open the recording of the last run.
 
-START and RESET only react to a mouse click. Esc and losing the keyboard focus stop the robot,
+All but STOP only react to a mouse click. Esc and losing the keyboard focus stop the robot,
 so that Esc always works while it moves. STOP keeps a place of its own, where a second click
 cannot start anything.
 """
@@ -15,7 +15,7 @@ import glfw
 import mujoco
 from PIL import Image
 
-from .panel import BAR_HEIGHT, draw_camera, draw_filtered, panel_size
+from .panel import BAR_HEIGHT, draw_camera, draw_filtered, draw_phone, panel_size
 from .window_app import App, main, request
 
 
@@ -27,10 +27,11 @@ _GAP = 12
 class RealApp(App):
     objects = False
 
-    def __init__(self, task, *, interactive, model_name):
+    def __init__(self, task, *, interactive, model_name, phone=""):
         super().__init__(task, interactive=interactive, model_name=model_name)
         self.views = {"front": None, "wrist": None}
         self.status, self.camera_error = None, ""
+        self.phone = phone  # address of the page for phones, with the key that allows control
         self._received = self._reported = 0.
         self.camera.distance = 1.05
         glfw.set_window_size_limits(self.handle, 1100, 620, glfw.DONT_CARE, glfw.DONT_CARE)
@@ -58,7 +59,9 @@ class RealApp(App):
             request(run=task)
         elif part == "button2":
             request(reset=True)
-        elif part == "button3" and self.status["video"]:
+        elif part == "button3":
+            request(gripper=True)
+        elif part == "button4" and self.status["video"]:
             request(video=True)
 
     def receive(self, message):
@@ -95,8 +98,8 @@ class RealApp(App):
 
     def _buttons(self):
         if self.state != "idle":
-            return "STOP", "", "", ""
-        return "STOP", "START", "RESET", "VIDEO" if self.status["video"] else ""
+            return "STOP", "", "", "", ""
+        return "STOP", "START", "RESET", "GRIP RESET", "VIDEO" if self.status["video"] else ""
 
     def _draw_scene(self, width, height):
         """Cameras side by side, with the measured arm and the model's name below."""
@@ -113,8 +116,12 @@ class RealApp(App):
             self._draw("filtered", (filtered, scale), 2 * _GAP, view_height + 4 * _GAP + round(41 * scale),
                        lambda: draw_filtered(filtered, scale))
         if self.status and self.status["gripper_locked"]:
-            self._draw_sign("GRIPPER LOCKED", "Free it, then switch its power off and on", 2 * _GAP,
+            self._draw_sign("GRIPPER LOCKED", "Free it, then press GRIP RESET", 2 * _GAP,
                             height - bar - 5 * _GAP, height, alarm=True)
+        if self.phone and below > 120:
+            limit = min(below - 2 * _GAP, round(320 * min(1.5, max(.65, height / 1440))))
+            sign = draw_phone(self.phone, limit)
+            self._draw("phone", (self.phone, limit), left - sign.shape[1] - _GAP, view_height + 3 * _GAP, lambda: sign)
         for i, (name, image) in enumerate(self.views.items()):
             self._draw(name, (image, self.camera_error, view_width, view_height), _GAP + i * (view_width + _GAP), _GAP,
                        lambda: draw_camera(name.upper(), image, view_width, view_height, self.camera_error))

@@ -44,6 +44,34 @@ class RG2Test(unittest.TestCase):
         self.gripper._poll()
         self.assertEqual(self.client.write_registers.call_args_list[1:], [call(2, [8], device_id=65)])
 
+    def test_restart_switches_the_power_once_and_blocks_commands_meanwhile(self):
+        self.client.write_register.return_value.isError.return_value = False
+        self.feedback.registers = [506, 0x62]
+        self.gripper._poll()
+        self.assertTrue(self.gripper.locked)
+        self.gripper.restart()
+        self.feedback.registers = [506, 0]
+        for _ in range(3):
+            self.gripper.drive(True)
+            self.gripper._poll()
+        self.client.write_register.assert_called_once_with(0, 2, device_id=63)
+        self.client.write_registers.assert_not_called()
+        self.assertTrue(self.gripper.restarting)
+        self.clock.return_value += RG2.RESTART_TIME
+        self.gripper._poll()
+        self.assertFalse(self.gripper.restarting or self.gripper.locked)
+        self.gripper.drive(True)
+        self.gripper._poll()
+        self.client.write_registers.assert_called_once_with(0, [400, 0, 1], device_id=65)
+
+    def test_failed_restart_is_not_repeated(self):
+        self.client.write_register.return_value.isError.return_value = True
+        self.gripper.restart()
+        with self.assertRaises(OSError):
+            self.gripper._poll()
+        self.gripper._poll()
+        self.client.write_register.assert_called_once()
+
     def test_program_stop_leaves_foreign_travel_alone(self):
         self.gripper.stop()
         self.feedback.registers = [480, 1]

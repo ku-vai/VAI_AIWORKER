@@ -90,6 +90,22 @@ def draw_sign(title, text, scale, *, alarm=False):
     return np.asarray(sign)
 
 
+@lru_cache(maxsize=2)
+def draw_phone(url, height):
+    """Draw the address of the page for phones as a QR code with the text below."""
+    import cv2
+
+    code = np.pad(cv2.QRCodeEncoder.create().encode(url), 2, constant_values=255)  # OpenCV leaves half the margin.
+    size, text = max(8, round(height / 15)), url.removeprefix("http://").partition("/")[0]
+    pixels = max(2, (height - 2 * size) // len(code))
+    code = Image.fromarray(np.kron(code, np.ones((pixels, pixels), np.uint8)))
+    width = max(code.width, round(_font(size).getlength(text)) + size)
+    sign = Image.new("RGB", (width, code.height + 2 * size), _DARK)
+    sign.paste(code.convert("RGB"), ((width - code.width) // 2, 0))
+    ImageDraw.Draw(sign).text((width / 2, code.height + size), text, anchor="mm", font=_font(size), fill=_LIGHT)
+    return np.asarray(sign)
+
+
 def draw_filtered(filtered, scale):
     """Draw how many actions of the run each limit changed. A limit that changes the current one is highlighted."""
     size = round(20 * scale)
@@ -121,12 +137,12 @@ def draw_task_bar(line, status, buttons, width, scale, *, editable=True):
     draw.text((px(20), px(12)), status, fill=_MUTED, font=_font(px(20), not status.isascii()))
 
     top, bottom = px(48), px(100)
-    places = [(width - px(190 + 184 * i), top, width - px(20 + 184 * i), bottom) for i in range(len(buttons))]
+    places = [(width - px(172 + 162 * i), top, width - px(20 + 162 * i), bottom) for i in range(len(buttons))]
     for button, push in zip(buttons, places):
         if not button:
             continue
         draw.rounded_rectangle(push, px(8), fill=_STOP if button == "STOP" else _ACCENT)
-        draw.text(((push[0] + push[2]) / 2, (top + bottom) / 2), button, anchor="mm", font=_font(px(21)),
+        draw.text(((push[0] + push[2]) / 2, (top + bottom) / 2), button, anchor="mm", font=_font(px(20)),
                   fill="#ffffff" if button == "STOP" else _DARK)
 
     field = (px(20), top, places[-1][0] - px(14), bottom)
